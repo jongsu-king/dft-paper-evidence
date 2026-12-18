@@ -13,10 +13,10 @@ DFT 계산 출력(CP2K, Quantum ESPRESSO)을 논문 근거로 바꾸는 에이�
 
 | 항목 | 상태 |
 |---|---|
-| CP2K 출력 | CP2K 2025.2, 2026.2 실제 출력으로 시험. 출력 72개의 수렴 판정이 다른 방법으로 센 결과와 모두 같음 |
-| Quantum ESPRESSO 출력 | pw.x 형식을 본뜬 문자열로만 시험. U, 셀, 전하는 읽지 않아 차이값은 모두 "확인 필요"로 나옴 |
+| CP2K 출력 | CP2K 2025.2, 2026.2 실제 출력으로 시험(PRINT_LEVEL LOW, UKS, BSSE, 중단된 실행 포함). 출력 72개의 수렴 판정이 다른 방법으로 센 결과와 모두 같음 |
+| Quantum ESPRESSO 출력 | 공식 test-suite의 pw.x 기준 출력 108개(6.1~7.5)로 시험. U·전하·셀·고정 원자를 입력 파일과 대조했고, 실패하게 고친 출력 8개를 모두 "사용 불가"로 판정. DFT+U+V 값은 읽지 않음 |
 | 원고 대조 | 읽지 못하는 표기가 있음. [`references/known-issues.md`](references/known-issues.md) |
-| 자동 시험 | `python3 tests/test_dft_evidence.py` 7개 통과 |
+| 자동 시험 | `python3 -m unittest discover -s tests` 172개 통과 |
 
 VASP, Gaussian, ORCA 출력은 읽지 못한다.
 
@@ -46,6 +46,7 @@ python3 scripts/dft_evidence.py scan runs/ -o dft_evidence.json
 python3 scripts/dft_evidence.py derive dft_evidence.json E_int "r3 - r1 - r2" --kind interaction
 python3 scripts/dft_evidence.py settings dft_evidence.json --ids r1,r2,r3
 python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict
+python3 scripts/dft_evidence.py drop dft_evidence.json r5        # 장부에서 빼기(--restore로 되살림)
 ```
 
 | 상태 | 뜻 |
@@ -65,7 +66,7 @@ python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict
 | 경로 | 내용 |
 |---|---|
 | `SKILL.md` | 에이전트가 따르는 절차 |
-| `scripts/dft_evidence.py` | 장부 만들기, 차이값, 설정 정리, 원고 대조 |
+| `scripts/dft_evidence.py` | 장부 만들기·빼기, 차이값, 설정 정리, 원고 대조 |
 | `references/energy-definitions.md` | E_int, E_def, E_ads, BSSE, 준위 비교의 정의와 흔한 실수 |
 | `references/known-issues.md` | 아직 고치지 못한 문제 |
 | `tests/` | 자동 시험 |

@@ -13,10 +13,10 @@ An agent skill that turns DFT outputs (CP2K, Quantum ESPRESSO) into evidence for
 
 | Item | Status |
 |---|---|
-| CP2K outputs | Tested on real CP2K 2025.2 and 2026.2 outputs. Convergence verdicts for 72 outputs match an independent count |
-| Quantum ESPRESSO outputs | Tested only on strings imitating pw.x output. U, cell and charge are not read, so differences are reported as "check" |
+| CP2K outputs | Tested on real CP2K 2025.2 and 2026.2 outputs, including PRINT_LEVEL LOW, UKS, BSSE and aborted runs. Convergence verdicts for 72 outputs match an independent count |
+| Quantum ESPRESSO outputs | Tested on the 108 pw.x benchmark outputs (6.1 to 7.5) of the official test-suite. U, charge, cell and fixed atoms checked against the input files; 8 outputs edited to fail are all rejected. DFT+U+V values are not read |
 | Manuscript audit | Some notations are not read. See [`references/known-issues.md`](references/known-issues.md) |
-| Tests | `python3 tests/test_dft_evidence.py`, 7 passing |
+| Tests | `python3 -m unittest discover -s tests`, 172 passing |
 
 VASP, Gaussian and ORCA outputs are not supported.
 
@@ -37,6 +37,7 @@ python3 scripts/dft_evidence.py scan runs/ -o dft_evidence.json
 python3 scripts/dft_evidence.py derive dft_evidence.json E_int "r3 - r1 - r2" --kind interaction
 python3 scripts/dft_evidence.py settings dft_evidence.json --ids r1,r2,r3
 python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict
+python3 scripts/dft_evidence.py drop dft_evidence.json r5        # remove from the ledger (--restore to undo)
 ```
 
 "Usable" means the run finished properly, not that it is physically right. Cutoff, k-point and slab convergence, magnetic state and starting structure are not judged. A "match" in the audit means the numbers agree; check important values against the raw output once more.
