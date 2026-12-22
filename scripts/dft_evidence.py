@@ -914,6 +914,7 @@ def finish(r, n_runs, idx):
         qe_finish(r)
     else:
         cp2k_finish(r, notes)
+    part = r["_in_xyz"] or r["_blk"] == "tau" or (r["code"] == "QE" and (r["natoms"] or 0) > len(r["_xyz"]))
     if r["_xyz"]:                                               # 좌표 블록의 원소 칸이 종류 이름보다 믿을 만하다
         real = [a for a in r["_xyz"] if a[3] > 0]
         ghosts = len(r["_xyz"]) - len(real)
@@ -925,7 +926,8 @@ def finish(r, n_runs, idx):
         o = r["_xyz"][0][2]
         key = ";".join(f"{k}{el}" + ",".join(f"{round(x - y, 4) + 0.0:.4f}" for x, y in zip(xyz, o)) + f",{z:g}"
                        for k, el, xyz, z in r["_xyz"])
-        r["start_key"] = hashlib.sha1(key.encode()).hexdigest()[:12]
+        if not part:                                            # 덜 찍힌 좌표 블록(돌던 출력)으로는 시작 구조를 정하지 않는다
+            r["start_key"] = hashlib.sha1(key.encode()).hexdigest()[:12]
         if len(r["_xyz"]) <= 3000:                              # 조각 좌표 검사용(처음 구조, Å)
             r["xyz"] = [[el, *(round(x, 4) + 0.0 for x in xyz), int(z <= 0)] for _, el, xyz, z in r["_xyz"]]
     else:
@@ -1589,14 +1591,17 @@ def printed(a, b):
 
 def continues(old, new):
     """new 가 old 를 제자리에서 이어 쓴 것인가. 지난 scan 때 돌던 마지막 실행(끝 문구 없음)은 시작 시각이 같고 시작 구조가
-    같거나 아직 없었고 이미 찍힌 설정이 같으면 같은 실행이 끝난 것으로 본다(중간 에너지가 바뀌어도)."""
+    같거나 아직 없었고 이미 찍힌 원자 수와 계산 설정(범함수·컷오프·기저 등. 셀과 고정 원자처럼 도는 동안 바뀌거나 입력
+    파일에서 읽는 것은 빼고)이 같으면 같은 실행이 끝난 것으로 본다(중간 에너지가 바뀌어도)."""
     if not old or len(new) < len(old) or run_sig(new[:len(old) - 1]) != run_sig(old[:-1]):
         return False
     a, b = old[-1], new[len(old) - 1]
+    core = lambda r: {k: v for k, v in (r.get("settings") or {}).items() if k in CORE}
     return run_sig([a]) == run_sig([b]) or (not a.get("ended") and a.get("started") is not None
                                             and a.get("started") == b.get("started")
                                             and a.get("start_key") in (None, b.get("start_key"))
-                                            and printed(a.get("settings") or {}, b.get("settings") or {}))   # 이미 찍힌 설정이 같다
+                                            and a.get("natoms") in (None, b.get("natoms"))
+                                            and printed(core(a), core(b)))   # 이미 찍힌 계산 설정이 같다
 
 
 def first_start(path, limit=20000):
@@ -1619,8 +1624,8 @@ def related_changes(led, parsed):
     """지정한 경로 밖의 장부 출력 가운데 함께 다시 읽을 것 {경로: 실행}. 장부를 만든 뒤 바뀐 출력만 본다. 이번에 읽은 바뀐
     출력의 내용 전체나 앞 실행이 그 출력의 옛 내용과 같으면 그 내용이 이리로 왔을 수 있고, 이번에 읽은 출력의 옛 내용이 그
     출력의 지금 내용(이나 그 앞 실행)과 같으면 그리로 갔을 수 있으므로 다시 읽는다. 다시 읽은 출력도 같은 식으로 사슬을
-    따라간다. 제 옛 내용과 같은 앞 실행(제자리에서 이어 돌거나 고친 것)으로는 찾지 않는다. 이번에 읽은 출력이 없어진 출력과
-    꼭 같으면 지금 내용이 그와 꼭 같은 다른 출력도 그 ID를 다투므로 읽는다. 갔을 곳과 다툴 곳은 첫 실행의 시작 시각이 같은
+    따라간다. 제 옛 내용과 같은 앞 실행(제자리에서 이어 돌거나 고친 것)으로는 찾지 않는다. 지금 내용이 이번에 읽은 출력과 꼭
+    같은 출력(사본이나 그 원본)도 읽는다. 빈 출력도 내용이 떠난 곳을 찾는다. 갔을 곳과 같은 내용은 첫 실행의 시작 시각이 같은
     파일만 끝까지 읽는다. 함께 읽어야 한 폴더씩 scan해도 함께 scan한 것과 같아진다."""
     groups = {}
     for r in led["records"] + led.get("dropped", []):
@@ -1657,7 +1662,9 @@ def related_changes(led, parsed):
         out[o] = runs
         todo.append((o, runs))
 
-    todo = [(f, runs) for f, runs in sorted(parsed.items(), reverse=True) if runs and changed(f, runs)]
+    elsewhere = lambda o, x: any(p != o for m in lens if m <= len(x) and run_sig(groups[o][:m]) != run_sig(x[:m])
+                                 for p in by_sig.get(run_sig(x[:m]), ()))   # 다른 옛 기록(뒤에 실행이 더 붙었어도)을 담았다
+    todo = [(f, runs) for f, runs in sorted(parsed.items(), reverse=True) if (runs or f in groups) and changed(f, runs)]
     while todo:
         f, runs = todo.pop()
         own = groups.get(f, [])
@@ -1669,15 +1676,13 @@ def related_changes(led, parsed):
             for o in by_sig.get(run_sig(runs[:n]), ()):
                 if o not in seen:
                     x = now(o)
-                    if cut and x and not any(p != o for p in by_sig.get(run_sig(x), ())):
-                        continue                                # 잘라 낸 출력에는 비었거나 옮겨 온 쌍둥이만 상관있다
+                    if cut and x and not elsewhere(o, x):
+                        continue                                # 잘라 낸 출력에는 비었거나 다른 기록을 담게 된 쌍둥이만 상관있다
                     seen.add(o)
-                    if x is not None and changed(o, x) and (x or cut):   # 시각만 바뀐 파일은 표시만 남긴다
+                    if x is not None and changed(o, x):         # 비었으면 그 내용이 이리로 왔을 수 있다. 시각만 바뀐 파일은 표시만
                         take(o, x)
-        for m in by_sig.get(run_sig(runs), ()):                 # 지금 내용과 꼭 같던 출력이 없어졌다: 그 ID를 다툴 다른 출력도 읽는다
-            if m == f or not groups[m][0].get("started") or absent(m) != MISSING:
-                continue
-            for o in head(groups[m][0]["started"]):
+        if runs and runs[0].get("started"):                     # 지금 내용이 이것과 꼭 같은 바뀐 출력(사본이나 그 원본)도 함께 본다
+            for o in head(runs[0]["started"]):
                 x = None if o in seen or o in out else now(o)
                 if x and run_sig(x) == run_sig(runs) and changed(o, x):
                     seen.add(o)
@@ -1688,8 +1693,8 @@ def related_changes(led, parsed):
         for o in head(own[0]["started"]):
             if o in seen or o in out:
                 continue
-            x = now(o)
-            if x and run_sig(x[:n]) == run_sig(own) and changed(o, x) and (len(x) == n or run_sig(groups[o][:n]) != run_sig(own)):
+            x = now(o)                                          # 돌던 마지막 실행이 그리로 가서 끝났어도 따라간다
+            if x and continues(own, x) and changed(o, x) and (len(x) == n or run_sig(groups[o][:n]) != run_sig(own)):
                 seen.add(o)
                 take(o, x)
     return out
@@ -1697,9 +1702,11 @@ def related_changes(led, parsed):
 
 def relink(led, parsed, known):
     """옮기거나 이름을 바꾼 출력을 찾는다. ({새 경로: 옛 경로}, {새 ID를 붙일 장부 경로: ("same"|"grown", 내용이 온 옛 경로)}).
-    크기와 모든 실행의 시작 시각·에너지·시작 구조가 옛 기록과 같은 파일만 그 기록의 ID를 잇는다. 옛 기록은 그 내용이
+    크기와 모든 실행의 시작 시각·에너지·시작 구조가 옛 기록과 같은 파일만 그 기록의 ID를 잇는다(그런 기록이 없으면 마지막
+    실행이 돌던 옛 기록 가운데 그 실행이 끝난 내용인 것: 돌던 출력을 옮긴 뒤 끝난 경우). 옛 기록은 그 내용이
     제자리를 떠났을 때만 내준다: 파일이 없어졌거나, 실행이 하나도 없거나, 다른 내용으로 바뀐 경우.
-    장부에 있던 경로의 내용이 다른 옛 기록과 꼭 같게 바뀌었으면 같은 자리에서 다시 돌린 계산일 수 없다. 그 경로는 그 기록을
+    장부에 있던 경로의 내용이 다른 옛 기록과 꼭 같게 바뀌었으면 같은 자리에서 다시 돌린 계산일 수 없다(첫 실행이 그대로이고
+    그 기록과 제 옛 내용이 다른 데로 가지 않았으면 뒤 실행을 고친 것이고, 같은 기록은 그 새 출력의 백업이다). 그 경로는 그 기록을
     잇고, 이을 수 없으면(그 내용이 제자리에 그대로 있거나 다른 파일이 이었으면) 사본으로 보고 새 ID를 붙인다. 어느 쪽이든
     그 경로의 옛 내용은 자리를 내준 것이라 꼭 같은 다른 파일이 잇는다(옛 폴더를 비켜 두고 새 폴더를 그 이름으로 옮긴 경우,
     맞바꾼 경우). 제 옛 내용 뒤에 실행이 더 붙은 경로는 그런 기록과 이을 때만 옛 내용을 내주고, 아니면 제자리에서 이어 돈
@@ -1707,7 +1714,8 @@ def relink(led, parsed, known):
     것도 이어 돈 것이다. 다른 옛 기록 뒤에 실행이 더 붙은 내용으로 바뀐 경로는 다른 계산을 가져와 이어 돈 것이라 새 ID를
     붙이고 옛 내용을 내준다(맞바꾸거나 복사해 덮어쓴 뒤 이어 돌린 경우). 다만 제 옛 내용도 그 앞부분과 같으면 뒷 실행만 다시
     돌린 것이다. 제 옛 내용의 앞부분만 남은(뒤 실행을 잘라 낸) 경로는 그 내용과 꼭 같은 다른 출력이 없어지거나 다른 옛 기록과
-    꼭 같게 바뀌지 않았고 옛 내용 전체가 다른 출력에 가 있지 않으면 ID를 둔다. 그 밖에 어느 옛 기록과도 같지 않게 바뀐 경로는 다시 돌린 계산으로
+    꼭 같게 바뀌었으면 그 출력이 수정 시각까지 같은 채로 다른 곳에 옮겨 가 있고(이 파일의 시각은 그 기록과 다르고), 옛 내용
+    전체는 그렇게 다른 곳에 옮겨 가 있지 않으면(같은 내용의 쌍둥이가 옮겨 간 것은 빼고) ID를 둔다. 그 밖에 어느 옛 기록과도 같지 않게 바뀐 경로는 다시 돌린 계산으로
     보고 ID를 그대로 두며, 그 옛 내용은 아무도 가져가지 않는다(사본을 두고 다시 돌린 경우).
     내용이 같은 후보가 여럿이면 차례로 가린다: 파일 이름이 같은 것, 자리를 내준 옛 내용(없어진 파일보다 먼저), 끝에서부터
     경로 조각(폴더 이름)이 더 많이 같은 것, 이번에 이은 다른 파일들과 같은 폴더 짝(proj → proj_laptop)인 것, 수정 시각이
@@ -1732,18 +1740,30 @@ def relink(led, parsed, known):
     missing = {o for o in whole if o not in parsed and absent(o) == MISSING}
     emptied = {o for o in whole if o in parsed and not parsed[o]}
     exact = lambda f: [o for o in by_sig.get(sig(parsed[f]), []) if o != f and groups[o][0].get("size") in (None, st[f].st_size)]
+    by_run = {}                                                 # 마지막 실행이 돌던 옛 기록: (앞 실행, 마지막 실행의 시작 시각) → 경로
+    for o in sorted(whole):
+        if not groups[o][-1].get("ended") and groups[o][-1].get("started") is not None:
+            by_run.setdefault((sig(groups[o][:-1]), groups[o][-1]["started"]), []).append(o)
+    fin = lambda f: [o for o in by_run.get((sig(parsed[f][:-1]), parsed[f][-1].get("started")), [])   # 그 실행이 끝난 내용
+                     if o != f and len(groups[o]) == len(parsed[f]) and continues(groups[o], parsed[f])]
     moved_in = lambda o: o in left and any(p != o for p in by_sig.get(sig(parsed[o]), []))   # 다른 옛 기록과 꼭 같게 바뀌었다
     hold = {}                                                   # 지금 내용마다 그 내용을 가진 바뀐 출력과 새 출력
     for f in sorted(left | fresh):
         hold.setdefault(sig(parsed[f]), []).append(f)
+    out = lambda o: o in missing or o in emptied or moved_in(o)   # 기록한 내용이 자리를 떠났다
+    tm = lambda o: groups[o][0].get("mtime_ns")
+    held = lambda f, s, t: sum(g != f and (t is None or st[g].st_mtime_ns == t) for g in hold.get(s, ()))   # 내용 s 를 기록 시각 t 그대로
+    gone_at = lambda f, s, t: sum(o != f and out(o) and tm(o) == t for o in by_sig.get(s, ()))             # 가진 출력, 그렇게 떠난 기록
+    went = lambda f, o: out(o) and (st[f].st_mtime_ns == tm(o)                 # 떠난 쌍둥이가 이리로 왔다: 시각이 같거나, 시각까지
+                                    or held(f, sig(groups[o]), tm(o)) < gone_at(f, sig(groups[o]), tm(o)))   # 같은 채로 간 곳이 모자란다
+    away = lambda f: held(f, sig(groups[f]), tm(f)) > gone_at(f, sig(groups[f]), tm(f))   # 옛 내용 전체가 시각까지 같은 채로 다른 곳에 있다
     cut = {f for f in left - grew if sig(groups[f][:len(parsed[f])]) == sig(parsed[f])   # 제자리에서 뒤 실행을 잘라 냈다: 꼭 같은
-           and not any(o in missing or o in emptied or moved_in(o) for o in exact(f))   # 다른 출력이 떠나지 않았고 옛 내용 전체가
-           and not any(g != f for g in hold.get(sig(groups[f]), ()))}                  # 다른 곳에 가지 않았으면 ID를 둔다
+           and not any(went(f, o) for o in exact(f)) and not away(f)}                  # 쌍둥이가 이리로 오지 않았고 옛 내용이 옮겨 가지 않았으면 ID를 둔다
     parts = {}
     want, fixed, users, root_users = {}, {}, {}, {}             # 후보, 짝마다 변하지 않는 점수, 거꾸로 찾기
     ranks = {}                                                  # 대상마다 후보를 변하지 않는 점수 무리로 나눠 높은 차례로
     for f in sorted((left - cut) | fresh):
-        cs = exact(f)
+        cs = exact(f) or ([] if f in grew else fin(f))           # 꼭 같은 옛 기록, 없으면 돌던 실행이 끝난 옛 기록
         if not cs:
             continue
         want[f] = cs
@@ -1763,8 +1783,11 @@ def relink(led, parsed, known):
     same_time = lambda f, o: st[f].st_mtime_ns == groups[o][0].get("mtime_ns")
     gone = missing | emptied | left                             # 기록한 내용이 제자리에 없을 수 있는 경로
     lens = sorted({len(groups[o]) for o in whole}, reverse=True)
+    redo = lambda f: (groups[f][0].get("started") is not None and sig(groups[f][:1]) == sig(parsed[f][:1])
+                      and not any(o in gone for o in want[f])   # 첫 실행은 그대로이고 같은 내용의 출력도 제자리에 있으며
+                      and not any(g != f for g in hold.get(sig(groups[f]), ())))   # 옛 내용이 다른 곳에 가지 않았다: 뒤를 고쳤다
     copied = {f: ("same", next((o for o in want[f] if o not in gone), want[f][0]))
-              for f in sorted((left - grew) & set(want))}      # 다른 옛 기록과 꼭 같게 바뀐 경로: 다시 돌린 계산이 아니다
+              for f in sorted((left - grew) & set(want)) if not redo(f)}   # 다른 옛 기록과 꼭 같게 바뀐 경로: 다시 돌린 계산이 아니다
     for f in sorted(left - grew - cut - set(want)):                   # 다른 옛 기록 뒤에 실행이 더 붙은 경로: 옮기거나 복사한 뒤 이어 돌렸다
         runs, own = parsed[f], groups[f]
         for n in (n for n in lens if n < len(runs)):             # 장부에 있는 기록 길이만 본다
@@ -2290,6 +2313,7 @@ SOFT = {"k_grid": "k점 격자", "smearing_K": "전자 온도", "smearing": "스
         "conv_thr_Ry": "conv_thr", "spin_treatment": "스핀 처리", "mag_constraint": "자화 구속",
         "exx_qmesh": "EXX q점 격자"}
 PER_KIND = {"basis": "기저", "potential": "퍼텐셜", "U_eV": "U", "J_eV": "J"}
+CORE = set(HARD) | set(PER_KIND) | {"k_grid", "smearing", "smearing_K", "spin_treatment"}   # 한 계산 안에서 변하지 않는 설정
 
 
 def ghost_basis(r, k, lab):

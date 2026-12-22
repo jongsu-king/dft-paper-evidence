@@ -1548,5 +1548,255 @@ class NinthReview(Base):
         self.assertEqual((after["leg1", 0], after["leg1", 1]), (before["run", 0], before["run", 1]))
         self.assertEqual((after["bak", 0], after["bak", 1]), (before["bak", 0], before["bak", 1]))
 
+class EleventhReview(Base):
+    """열한 번째 검토에서 나온 것: 도는 동안 바뀌는 설정(셀)과 덜 찍힌 좌표 블록, 원자 수가 다른 사본, 빈 파일을 남기고 옮긴 출력,
+    사본을 먼저 읽은 뒤 제자리에서 고친 출력, 옮긴 쌍둥이 옆에서 잘라 낸 출력, 돌던 출력을 옮기거나 맞바꾼 뒤 끝난 경우."""
+
+    calc = SixthReview.calc
+    append_run = SeventhReview.append_run
+    opt = NinthReview.opt
+
+    def where(self):
+        """{("폴더/파일", 실행 차례): ID}."""
+        recs = json.loads(self.led.read_text())["records"]
+        return {(f"{Path(r['file']).parent.name}/{Path(r['file']).name}", r["run_index"]): r["id"] for r in recs}
+
+    def running(self, rel, k):
+        """계산 k 를 좌표까지만 찍은(에너지가 아직 없는) 실행으로 rel 뒤에 붙이고, 끝나면 붙일 나머지를 돌려준다."""
+        self.calc(f"tmp/k{k}.out", k)
+        text = (self.d / "tmp" / f"k{k}.out").read_text()
+        head = "".join(text.splitlines(True)[:21])
+        (self.d / rel).parent.mkdir(parents=True, exist_ok=True)
+        with open(self.d / rel, "a") as fh:
+            fh.write(head)
+        return text[len(head):]
+
+    def cellopt(self, rel, done):
+        """셀 최적화. 끝나면 마지막 셀이 처음과 다르다."""
+        self.opt(rel, 1, done)
+        cell = lambda c: "".join(f" CELL| Vector {v} [angstrom]:  " + "".join(f"{c if i == j else 0.0:10.3f}" for j in range(3))
+                                 + f"   |{v}| = {c:12.6f}\n" for i, v in enumerate("abc"))
+        p = self.d / rel
+        text = p.read_text().replace("GEO_OPT\n", "CELL_OPT\n", 1).replace(" FUNCTIONAL|", cell(10.0) + " FUNCTIONAL|", 1)
+        done_line = " *** GEOMETRY OPTIMIZATION COMPLETED ***\n"
+        p.write_text(text.replace(done_line, cell(10.05) + done_line, 1))
+
+    def qe(self, rel, nat, e, upto=None):
+        """pw.x 출력: Si 원자 nat 개. upto 가 있으면 그 문구가 있는 줄까지만 찍혔다."""
+        lines = ["", "     Program PWSCF v.7.2 starts on 22Dec2026 at 10: 0: 0", "",
+                 "     lattice parameter (alat)  =      10.2000  a.u.", f"     number of atoms/cell      =            {nat}",
+                 f"     number of electrons       =        {4.0 * nat:5.2f}", "     kinetic-energy cutoff     =      30.0000  Ry",
+                 "     charge density cutoff     =     120.0000  Ry", "     Exchange-correlation= PBE", "",
+                 "     site n.     atom                  positions (alat units)"]
+        lines += [f"         {i + 1}           Si  tau(   {i + 1}) = (   {0.25 * i:.7f}   {0.25 * i:.7f}   {0.25 * i:.7f}  )"
+                  for i in range(nat)]
+        lines += ["", "     number of k points=     3", "", f"!    total energy              =     {e:.8f} Ry",
+                  "     convergence has been achieved in   6 iterations", "", "   JOB DONE."]
+        if upto:
+            lines = lines[:next(i for i, x in enumerate(lines) if upto in x) + 1]
+        p = self.d / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\n".join(lines) + "\n")
+
+    def test_cell_optimisation_that_finished_in_place_keeps_its_id_after_its_backup_was_read(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        self.cellopt("w/X/a.out", done=False)
+        self.scan(w)
+        before = self.where()
+        self.cellopt("w/X/a.out", done=True)                                  # 셀이 바뀌며 같은 자리에서 끝났다
+        (w / "F").mkdir()
+        shutil.copy(w / "X" / "a.out", w / "F" / "a.out")
+        self.scan(w / "F")                                                     # 백업만 먼저 읽었다
+        self.scan(w)
+        self.assertEqual(self.where()["X/a.out", 0], before["X/a.out", 0])
+
+    def test_run_read_while_its_coordinates_were_half_written_keeps_its_id_when_it_finishes(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        self.opt("w/Y/a.out", 1, done=True)                                    # 끝난 뒤 맞춘 사본
+        self.opt("w/X/a.out", 1, done=True)
+        full = (w / "X" / "a.out").read_text()
+        (w / "X" / "a.out").write_text("".join(full.splitlines(True)[:19]))   # 좌표 두 줄까지만 찍혔을 때 읽었다
+        self.scan(w)
+        before = self.where()
+        (w / "X" / "a.out").write_text(full)
+        self.scan(w)
+        self.assertEqual(self.where()["X/a.out", 0], before["X/a.out", 0])
+
+    def test_output_with_other_atoms_copied_over_a_running_one_is_a_copy(self):
+        w = self.d / "w"
+        self.qe("w/x/a.out", 2, -15.8, upto="Exchange-correlation")           # 돌던 Si2 계산
+        self.qe("w/x/b.out", 3, -23.7)                                        # 같은 초에 시작한 Si3 계산
+        self.scan(w)
+        before = self.where()
+        shutil.copy(w / "x" / "b.out", w / "x" / "a.out")
+        out = self.scan(w)
+        self.assertNotEqual(self.where()["x/a.out", 0], before["x/a.out", 0])   # 사본: 새 ID
+        self.assertIn("다른 계산(장부의", out)
+
+    def test_output_moved_away_with_an_empty_file_left_behind_is_followed_one_folder_at_a_time(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        self.calc("w/A/x.out", 1)
+        self.scan(w)
+        before = self.where()
+        (w / "B").mkdir()
+        (w / "A" / "x.out").rename(w / "B" / "x.out")
+        (w / "A" / "x.out").write_text("")                                     # 옛 자리에는 빈 파일
+        self.scan(w / "B")
+        self.scan(w / "A")
+        self.assertEqual(self.where()["B/x.out", 0], before["A/x.out", 0])
+
+    def test_output_moved_over_another_with_an_empty_file_left_behind_is_followed_one_folder_at_a_time(self):
+        w = self.d / "w"
+        for rel, k in (("w/F1/a.out", 1), ("w/F2/b.out", 2), ("w/F3/c.out", 3)):
+            self.calc(rel, k)
+        self.scan(w)
+        before = self.where()
+        (w / "F1" / "a.out").replace(w / "F2" / "b.out")
+        (w / "F1" / "a.out").write_text("")
+        self.scan(w / "F2")
+        self.scan(w / "F1")
+        self.assertEqual(self.where()["F2/b.out", 0], before["F1/a.out", 0])
+
+    def test_run_redone_in_place_keeps_its_ids_when_its_backup_was_read_first(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        self.calc("w/X/a.out", 1)
+        self.append_run("w/X/a.out", 2)
+        self.scan(w)
+        before = self.where()
+        self.calc("w/X/a.out", 1)
+        self.append_run("w/X/a.out", 3)                                        # 뒤 실행만 다시 돌렸다
+        (w / "F").mkdir()
+        shutil.copy2(w / "X" / "a.out", w / "F" / "a.out")                     # 새 출력의 백업
+        self.scan(w / "F")
+        self.scan(w / "X")
+        after = self.where()
+        self.assertEqual((after["X/a.out", 0], after["X/a.out", 1]), (before["X/a.out", 0], before["X/a.out", 1]))
+
+    def test_truncated_output_keeps_its_id_when_its_first_leg_backup_was_moved(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        self.calc("w/F/a.out", 1)
+        self.append_run("w/F/a.out", 2)
+        self.calc("w/F/a_leg1.out", 1)
+        self.scan(w)
+        before = self.where()
+        (w / "B").mkdir()
+        (w / "F" / "a_leg1.out").rename(w / "B" / "a_leg1.out")
+        self.calc("w/F/a.out", 1)                                              # 뒤 실행을 잘라 냈다
+        self.scan(w)
+        after = self.where()
+        self.assertEqual(after["F/a.out", 0], before["F/a.out", 0])
+        self.assertEqual(after["B/a_leg1.out", 0], before["F/a_leg1.out", 0])
+
+    def test_truncated_output_keeps_its_id_when_its_twin_was_moved_to_another_folder(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        for rel in ("w/F1/a.out", "w/F2/a.out"):
+            self.calc(rel, 1)
+            self.append_run(rel, 2)
+        self.calc("w/F1/a_leg1.out", 1)
+        self.scan(w)
+        before = self.where()
+        (w / "B").mkdir()
+        (w / "F2" / "a.out").rename(w / "B" / "a.out")                         # 쌍둥이는 옮기기만 했고
+        self.calc("w/F1/a.out", 1)                                             # 이쪽은 뒤 실행을 잘라 냈다
+        self.scan(w)
+        after = self.where()
+        self.assertEqual(after["F1/a.out", 0], before["F1/a.out", 0])
+        self.assertEqual((after["B/a.out", 0], after["B/a.out", 1]), (before["F2/a.out", 0], before["F2/a.out", 1]))
+
+    def test_output_moved_over_a_longer_one_then_copied_keeps_the_moved_id(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        self.calc("w/F/a.out", 1)
+        self.append_run("w/F/a.out", 2)
+        self.calc("w/G/b.out", 1)
+        self.scan(w)
+        before = self.where()
+        (w / "G" / "b.out").replace(w / "F" / "a.out")                        # 첫 실행만 있는 출력을 옮겨 덮었고
+        os.utime(w / "F" / "a.out")                                            # 시각이 바뀐 뒤
+        shutil.copytree(w / "F", w / "F_bak")                                  # 폴더째 복사했다(복사본은 옮겨 간 것이 아니다)
+        self.scan(w)
+        after = self.where()
+        self.assertEqual(after["F/a.out", 0], before["G/b.out", 0])
+        self.assertNotIn(after["F_bak/a.out", 0], before.values())
+
+    def test_moved_output_takes_its_own_ids_not_a_vanished_twins_when_its_old_path_got_a_copy_of_its_first_run(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        for rel in ("w/F/a.out", "w/T/t.out"):                                 # 내용이 같은 두 출력
+            self.calc(rel, 1)
+            self.append_run(rel, 2)
+        self.calc("w/G/g.out", 1)
+        os.utime(w / "T" / "t.out", ns=(1, 10 ** 18))                         # 기록 시각이 서로 다르다
+        self.scan(w)
+        before = self.where()
+        (w / "T" / "t.out").unlink()                                           # 쌍둥이는 지웠고
+        (w / "H").mkdir()
+        (w / "F" / "a.out").rename(w / "H" / "a.out")                          # 이쪽은 옮긴 뒤
+        shutil.copy(w / "G" / "g.out", w / "F" / "a.out")                      # 옛 자리에 다른 출력의 사본을 두었다
+        self.scan(w)
+        after = self.where()
+        self.assertEqual((after["H/a.out", 0], after["H/a.out", 1]), (before["F/a.out", 0], before["F/a.out", 1]))
+
+    def test_running_output_moved_over_another_and_finished_there_keeps_its_id(self):
+        w = self.d / "w"
+        self.calc("w/Q/q.out", 9)
+        rest = self.running("w/X/a.out", 1)
+        self.calc("w/Y/a.out", 7)
+        self.scan(w)
+        before = self.where()
+        (w / "X" / "a.out").replace(w / "Y" / "a.out")
+        with open(w / "Y" / "a.out", "a") as fh:
+            fh.write(rest)                                                     # 옮긴 뒤에 끝났다
+        self.scan(w)
+        after = self.where()
+        self.assertEqual(after["Y/a.out", 0], before["X/a.out", 0])
+        self.assertNotIn(before["Y/a.out", 0], after.values())
+
+    def test_swapped_running_output_that_finished_under_the_other_name_keeps_both_ids(self):
+        w = self.d / "w"
+        self.calc("w/F1/a.out", 4)
+        self.append_run("w/F1/a.out", 5)
+        rest = self.running("w/F1/a.out", 6)
+        self.calc("w/F2/a.out", 2)
+        self.calc("w/F3/c.out", 7)
+        self.scan(w / "F1", w / "F2", w / "F3")
+        before = self.where()
+        (w / "F1" / "a.out").rename(w / "t.out")                               # 맞바꾸고
+        (w / "F2" / "a.out").rename(w / "F1" / "a.out")
+        (w / "t.out").rename(w / "F2" / "a.out")
+        with open(w / "F2" / "a.out", "a") as fh:
+            fh.write(rest)                                                     # 돌던 실행이 다른 이름 아래에서 끝났다
+        self.scan(w / "F1", w / "F2", w / "F3")
+        after = self.where()
+        self.assertEqual(after["F1/a.out", 0], before["F2/a.out", 0])
+        self.assertEqual([after["F2/a.out", i] for i in range(3)], [before["F1/a.out", i] for i in range(3)])
+
+    def test_swap_beside_a_continued_copy_scans_alike_one_folder_at_a_time(self):
+        seen = []
+        for i, order in enumerate((None, ("F1", "F2", "F3"), ("F2", "F1", "F3"), ("F3", "F2", "F1"))):
+            w, self.led = self.d / f"w{i}", self.d / f"led{i}.json"
+            self.calc(f"w{i}/F1/a.out", 4)
+            self.calc(f"w{i}/F2/a.out", 4)
+            self.append_run(f"w{i}/F2/a.out", 5)
+            self.calc(f"w{i}/F3/c.out", 4)
+            self.calc(f"w{i}/F3/a.out", 6)
+            self.scan(w / "F1", w / "F2", w / "F3")
+            (w / "F2" / "a.out").rename(w / "t.out")                           # F2/a.out 와 F3/c.out 을 맞바꾸고
+            (w / "F3" / "c.out").rename(w / "F2" / "a.out")
+            (w / "t.out").rename(w / "F3" / "c.out")
+            shutil.copy(w / "F3" / "a.out", w / "F1" / "a.out")                # F1/a.out 은 다른 출력의 사본으로 덮고 이어 돌렸다
+            self.append_run(f"w{i}/F1/a.out", 9)
+            for d in [None] if order is None else order:
+                self.scan(*([w / "F1", w / "F2", w / "F3"] if d is None else [w / d]))
+            seen.append(sorted(self.where().items()))
+        self.assertEqual(seen[1:], seen[:1] * 3)
+
+
 if __name__ == "__main__":
     unittest.main()
