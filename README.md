@@ -1,192 +1,200 @@
 # dft-paper-evidence
 
+**English** · [한국어](README.ko.md)
+
 [![tests](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml/badge.svg)](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25514230.svg)](https://doi.org/10.5281/zenodo.25514230)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![codes: CP2K | Quantum ESPRESSO](https://img.shields.io/badge/codes-CP2K%20%7C%20Quantum%20ESPRESSO-orange)
 
-**한국어** | [English](README.en.md)
+An agent skill and command-line tool that turns DFT outputs (CP2K, Quantum ESPRESSO) into evidence for a paper.
 
-DFT 계산 출력(CP2K, Quantum ESPRESSO)을 논문의 근거로 바꾸는 에이전트 스킬이자 명령줄 도구다.
+![The example manuscript line by line with the verdict for each value: four matches, two wrong names, one unusable value, one mismatch, one value without evidence, one to check and one literature value](docs/images/audited-manuscript.en.png)
 
-1. 출력 파일에서 에너지, SCF·구조 최적화의 수렴 여부, 계산 설정을 읽어 **근거 장부**(JSON)를 만든다.
-2. 상호작용·흡착·결합·변형·상대 에너지를 **전제까지 검사하며** 계산한다. 원자 수, 전하, 범함수, 컷오프, 기저, 퍼텐셜, U가 맞지 않는 계산끼리 뺀 값도 계산해 장부에 넣지만 "사용 불가"로 표시하고(`--kind other`에서는 원자 수·전하가 맞지 않아도 "확인 필요"), k점·스미어링·셀처럼 달라도 될 수 있는 설정이 다르면 "확인 필요"로 표시한다.
-3. 원고(`.tex`, `.md`, `.txt`)에 적힌 에너지 값을 장부와 **한 줄씩 대조**한다. 미수렴 계산의 값, 부호·반올림·단위 오류, 이름이 틀린 에너지, 근거 없는 값을 찾는다.
-4. Computational Methods에 쓸 **공통 설정**과, 출력만으로는 알 수 없어 따로 확인해야 할 항목을 정리한다.
+*The made-up manuscript [`paper.md`](examples/water-dimer/paper.md) and the verdicts that `audit` gives its 11 values. The verdicts are translated from the Korean output and the reasons are shortened. The calculations behind the example are synthetic.*
+
+1. It reads energies, SCF and geometry-optimisation convergence, and calculation settings from the output files and builds an **evidence ledger** (JSON).
+2. It computes interaction, adsorption, binding, deformation and relative energies **while checking their premises**. Differences of runs whose atoms, charge, functional, cutoff, basis, pseudopotential or U do not match are still computed and stored, but marked "unusable" (for `--kind other`, unbalanced atoms or charge give only "check"); differing k-points, smearing or cell mark them "check".
+3. It **audits every energy written in a manuscript** (`.tex`, `.md`, `.txt`) against the ledger. It finds values taken from unconverged runs, sign, rounding and unit errors, energies called by the wrong name, and values with no source.
+4. It collects the **common settings** for the Computational Methods section and lists what cannot be known from the outputs and must be checked separately.
+
+> **The program's own output is in Korean** (tables, reasons, verdicts). It reads English and Korean manuscripts alike. The [Glossary](#glossary) translates the terms and messages you are most likely to see, and the examples below are annotated in English.
 
 ```mermaid
 flowchart LR
-  A["CP2K · QE 출력<br/>.out .log .pwo"] -->|scan| B["근거 장부<br/>dft_evidence.json"]
-  B -->|derive| C["차이값<br/>E_int · E_ads · E_def"]
+  A["CP2K · QE outputs<br/>.out .log .pwo"] -->|scan| B["evidence ledger<br/>dft_evidence.json"]
+  B -->|derive| C["derived values<br/>E_int · E_ads · E_def"]
   C --> B
-  B -->|settings| D["Methods에 쓸<br/>공통 설정"]
-  E["원고<br/>.tex .md .txt"] -->|audit| F["판정표<br/>일치 · 불일치 · 근거 없음 …"]
+  B -->|settings| D["common settings<br/>for Methods"]
+  E["manuscript<br/>.tex .md .txt"] -->|audit| F["verdict table<br/>match · mismatch · no evidence …"]
   B --> F
 ```
 
-이 도구가 잡는 실수의 예([5분 따라 하기](#4-5분-따라-하기)와 [10.10절](#1010-설정값-대조)의 실제 출력):
+Mistakes it catches (real output of the [walkthrough](#4-five-minute-walkthrough) and [§10.10](#1010-settings-in-the-text)):
 
-| 원고에 적힌 것 | 판정 | 이유 |
+| Written in the manuscript | Verdict | Why |
 |---|---|---|
-| 단계 한도에 걸려 끝난 최적화로 구한 −0.221 eV | 사용 불가 값 | 그 계산은 구조 최적화가 끝나지 않았다 |
-| 복합체 구조에서 잘라 낸 조각으로 구한 값을 "binding energy"라고 부름 | 이름 틀림 | 장부에서는 상호작용 에너지다 |
-| 전자 에너지 차이를 "Gibbs free energy"라고 부름 | 이름 틀림 | 장부 값에는 영점·열 보정이 없다 |
-| 변형 에너지 −0.0091 eV | 불일치 | 부호가 반대다(장부는 +0.0091 eV) |
-| 장부 어디에도 없는 −0.25 eV | 근거 없음 | 어느 계산에서 왔는지 모른다 |
-| 출력의 하트리 값 200을 "200 Ry"로 옮김 | 불일치 | 실제 컷오프는 400 Ry다 |
+| −0.221 eV from an optimisation that stopped at the step limit | unusable value | that geometry optimisation never finished |
+| An energy from fragments cut out of the complex, called "binding energy" | wrong name | the ledger has it as an interaction energy |
+| An electronic energy difference called "Gibbs free energy" | wrong name | the ledger value has no zero-point or thermal correction |
+| Deformation energy −0.0091 eV | mismatch | opposite sign (ledger: +0.0091 eV) |
+| −0.25 eV that is nowhere in the ledger | no evidence | no run it could come from |
+| The Hartree value 200 from the output written as "200 Ry" | mismatch | the real cutoff is 400 Ry |
 
 ---
 
-## 목차
+## Contents
 
-1. [무엇을 하고 무엇을 하지 않는가](#1-무엇을-하고-무엇을-하지-않는가)
-2. [왜 필요한가](#2-왜-필요한가)
-3. [설치](#3-설치)
-4. [5분 따라 하기](#4-5분-따라-하기)
-5. [에이전트에게 맡기기](#5-에이전트에게-맡기기)
-6. [명령 참조](#6-명령-참조)
-7. [근거 장부 파일](#7-근거-장부-파일)
-8. [계산 상태 판정 규칙](#8-계산-상태-판정-규칙)
-9. [차이값 계산과 전제 검사](#9-차이값-계산과-전제-검사)
-10. [원고 대조](#10-원고-대조)
-11. [안전하게 판정하는 원칙](#11-안전하게-판정하는-원칙)
-12. [검증](#12-검증)
-13. [한계](#13-한계)
-14. [문제 해결](#14-문제-해결)
-15. [자주 묻는 질문](#15-자주-묻는-질문)
-16. [개발](#16-개발)
-17. [라이선스](#17-라이선스)
-18. [인용](#18-인용)
+1. [What it does and does not do](#1-what-it-does-and-does-not-do)
+2. [Why](#2-why)
+3. [Installation](#3-installation)
+4. [Five-minute walkthrough](#4-five-minute-walkthrough)
+5. [Using it through an agent](#5-using-it-through-an-agent)
+6. [Command reference](#6-command-reference)
+7. [The ledger file](#7-the-ledger-file)
+8. [Run status rules](#8-run-status-rules)
+9. [Derived values and premise checks](#9-derived-values-and-premise-checks)
+10. [Manuscript audit](#10-manuscript-audit)
+11. [Conservative by design](#11-conservative-by-design)
+12. [Validation](#12-validation)
+13. [Limitations](#13-limitations)
+14. [Troubleshooting](#14-troubleshooting)
+15. [FAQ](#15-faq)
+16. [Development](#16-development)
+17. [License](#17-license)
+18. [Citation](#18-citation)
+- [Glossary](#glossary)
 
 ---
 
-## 1. 무엇을 하고 무엇을 하지 않는가
+## 1. What it does and does not do
 
-### 하는 일
+### What it does
 
-| 일 | 명령 | 결과 |
+| Task | Command | Result |
 |---|---|---|
-| 출력 파일을 읽어 계산마다 상태(사용 가능·확인 필요·사용 불가)와 이유를 붙인다 | `scan` | 근거 장부 `dft_evidence.json`과 계산 표 |
-| 장부를 다시 본다 | `show` | 계산 표와 차이값 표 |
-| 잘못 넣은 계산을 장부에서 빼거나 되살린다 | `drop` | 고친 장부 |
-| 장부의 계산으로 에너지 차이를 만들고 전제를 검사한다 | `derive` | 차이값(eV, meV, kJ/mol)과 상태·이유 |
-| Methods에 쓸 설정을 모은다 | `settings` | 공통 설정, 계산마다 다른 설정, 따로 확인할 항목, 출력에 적힌 참고문헌 DOI |
-| 원고의 숫자를 장부와 대조한다 | `audit` | 숫자마다 판정과 근거(파일:행) |
+| Read output files and give each run a status (usable, check, unusable) with reasons | `scan` | the ledger `dft_evidence.json` and a run table |
+| Look at the ledger again | `show` | run table and derived-value table |
+| Remove a run added by mistake, or bring it back | `drop` | updated ledger |
+| Build energy differences from ledger runs and check their premises | `derive` | the value (eV, meV, kJ/mol) with status and reasons |
+| Collect the settings for the Methods section | `settings` | common settings, settings that differ, items to check, reference DOIs printed in the outputs |
+| Audit the numbers in a manuscript | `audit` | a verdict and evidence (file:line) for every number |
 
-에이전트(Claude Code 등)에 스킬로 넣으면 에이전트가 [`SKILL.md`](SKILL.md)의 절차를 따라 이 명령들을 돌리고, 결과로 Methods·Results 문단을 쓰거나 원고를 점검한다. 에이전트 없이 명령줄에서 직접 써도 된다.
+Installed as a skill in an agent (Claude Code and others), the agent follows the procedure in [`SKILL.md`](SKILL.md), runs these commands and uses the results to write Methods and Results paragraphs or to audit a manuscript. You can also run the commands yourself.
 
-### 하지 않는 일
+### What it does not do
 
-- **계산을 돌리거나 입력을 만들지 않는다.** 이미 끝난 출력만 읽는다.
-- **물리적으로 옳은지는 판단하지 않는다.** "사용 가능"은 SCF가 수렴하고 정상 종료했으며 구조 최적화라면 완료 문구까지 있다는 뜻이다. 컷오프·k점·슬랩 두께가 충분한지, 자성 상태와 초기 구조가 맞는지는 판단하지 않는다.
-- **VASP, Gaussian, ORCA 출력은 읽지 못한다.** CP2K와 Quantum ESPRESSO의 pw.x만 읽는다. 다른 프로그램 출력이면 에이전트가 같은 기준으로 직접 읽고 그렇다고 밝힌다.
-- **MD, NEB, TDDFT는 자동으로 판정하지 않는다.** 이런 계산은 "확인 필요"가 된다.
-- **그림 속 숫자, 길이·각도·전하, 말로 쓴 주장**("가장 안정하다")은 대조하지 않는다.
-- **원고를 고치지 않는다.** 출력 파일과 원고는 읽기만 한다. 원고를 고치는 일은 사용자가 요청할 때 에이전트가 한다.
-- **네트워크에 접속하지 않는다.** 스크립트는 데이터를 컴퓨터 밖으로 보내지 않는다.
-
----
-
-## 2. 왜 필요한가
-
-논문의 에너지 값은 보통 출력 파일 → 엑셀이나 메모 → 그림·표 → 원고로 여러 번 옮겨 적힌다. 그 사이에 이런 일이 생긴다.
-
-- 끝나지 않은 구조 최적화의 마지막 에너지를 그대로 쓴다.
-- 계산을 다시 돌렸는데 원고에는 옛 값이 남아 있다.
-- 조각을 복합체 구조 그대로 둔 **상호작용 에너지**를 **흡착 에너지**라고 부른다. 두 값은 변형 에너지만큼 다르다.
-- 전자 에너지 차이를 **자유 에너지**라고 부른다.
-- 부호 약속을 바꾸면서 부호가 뒤집힌다.
-- CP2K가 하트리로 출력한 컷오프를 Ry로 옮겨 적는다.
-- 컷오프·U·퍼텐셜·k점이 서로 다른 계산끼리 뺀다.
-
-이 도구는 출력에서 원고까지 모든 숫자가 **장부를 거치게** 해서 이런 실수를 기계적으로 찾는다. 장부에 없는 숫자는 원고에 들어갈 근거가 없다는 뜻이다.
+- **It does not run calculations or write inputs.** It only reads finished outputs.
+- **It does not judge whether the physics is right.** "Usable" means the SCF converged, the program ended normally and, for an optimisation, the completion line was printed. It does not judge whether the cutoff, k-points or slab thickness are converged, or whether the magnetic state and starting structure are right.
+- **It cannot read VASP, Gaussian or ORCA outputs.** Only CP2K and Quantum ESPRESSO pw.x. For other programs the agent reads the outputs itself by the same standard and says so.
+- **It does not judge MD, NEB or TDDFT automatically.** Such runs get "check".
+- **It does not check numbers in figures, lengths, angles, charges or claims made in words** ("the most stable").
+- **It does not edit the manuscript.** Outputs and manuscripts are only read. The agent edits the manuscript only when the user asks.
+- **It never connects to the network.** The script sends no data off your computer.
 
 ---
 
-## 3. 설치
+## 2. Why
 
-### 3.1 요구 사항
+Energies in a paper are usually copied several times: output file → spreadsheet or notes → figure or table → manuscript. Along the way:
 
-- Python 3.9 이상. **표준 라이브러리만 쓴다**(`pip install` 필요 없음).
-- 시험한 환경: macOS에서 Python 3.9.6, 3.11, 3.12, 3.14로 자동 시험 273개를 모두 통과했다. GitHub Actions가 바뀔 때마다 Linux(Ubuntu)의 Python 3.9~3.14와 macOS에서 다시 시험한다([결과](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Windows에서는 시험하지 않았다.
-- 선택: Word 원고(`.docx`)를 대조하려면 [pandoc](https://pandoc.org)으로 먼저 Markdown으로 바꾼다. 스크립트가 pandoc을 직접 부르지는 않는다.
+- The last energy of an unfinished geometry optimisation gets used.
+- A calculation is rerun but the manuscript keeps the old value.
+- An **interaction energy** (fragments frozen in the complex geometry) is called an **adsorption energy**. The two differ by the deformation energy.
+- An electronic energy difference is called a **free energy**.
+- The sign flips when the sign convention changes.
+- A cutoff that CP2K prints in Hartree is copied as Ry.
+- Runs with different cutoffs, U, pseudopotentials or k-points are subtracted.
 
-### 3.2 Claude Code 스킬로 설치
+This tool makes **every number pass through the ledger** on its way from output to manuscript, and finds these mistakes mechanically. A number that is not in the ledger has no evidence behind it.
 
-개인 스킬 폴더에 내려받으면 모든 프로젝트에서 쓸 수 있다.
+---
+
+## 3. Installation
+
+### 3.1 Requirements
+
+- Python 3.9 or newer. **Standard library only** (no `pip install`).
+- Tested: all 273 automated tests pass with Python 3.9.6, 3.11, 3.12 and 3.14 on macOS. GitHub Actions reruns them on every change on Linux (Ubuntu) with Python 3.9–3.14 and on macOS ([results](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Not tested on Windows.
+- Optional: to audit a Word manuscript (`.docx`), convert it to Markdown first with [pandoc](https://pandoc.org). The script never calls pandoc itself.
+
+### 3.2 As a Claude Code skill
+
+Clone into your personal skills folder to use it in every project:
 
 ```bash
 git clone https://github.com/jongsu-king/dft-paper-evidence ~/.claude/skills/dft-paper-evidence
 ```
 
-한 프로젝트에서만 쓰려면 그 프로젝트의 `.claude/skills/` 아래에 내려받는다.
+or into one project's `.claude/skills/` to use it only there:
 
 ```bash
 git clone https://github.com/jongsu-king/dft-paper-evidence .claude/skills/dft-paper-evidence
 ```
 
-설치하면 에이전트가 "Methods 문단 써줘", "흡착 에너지 정리해줘", "논문 숫자 맞는지 봐줘"처럼 DFT 결과를 글로 옮기거나 숫자를 점검하는 요청에서 스킬 이름을 말하지 않아도 이 스킬을 쓴다([5장](#5-에이전트에게-맡기기)).
+Once installed, the agent uses the skill without being told its name whenever DFT results go into text or manuscript numbers need checking, for example "write the Methods paragraph", "tabulate the adsorption energies" or "check the numbers in my draft" ([§5](#5-using-it-through-an-agent)).
 
-### 3.3 다른 에이전트에서 쓰기
+### 3.3 Other agents
 
-`SKILL.md`가 들어 있는 폴더 형식(Agent Skills)을 읽는 에이전트라면, 그 에이전트가 스킬을 찾는 폴더에 같은 방법으로 내려받는다. 그런 기능이 없는 에이전트에는 이렇게 말하면 된다.
+An agent that reads skill folders with a `SKILL.md` (Agent Skills) installs it the same way, into the folder where that agent looks for skills. For an agent without skill support, say:
 
-> 이 저장소의 SKILL.md를 읽고 그 절차대로 해 줘. 스크립트는 scripts/dft_evidence.py야.
+> Read SKILL.md in this repository and follow its procedure. The script is scripts/dft_evidence.py.
 
-스크립트는 에이전트와 상관없이 똑같이 돈다.
+The script behaves the same whichever agent runs it.
 
-### 3.4 명령줄 도구로만 쓰기
+### 3.4 Command line only
 
-아무 곳에나 내려받아 바로 실행한다. 설치 단계는 없다.
+Clone anywhere and run it. There is no install step.
 
 ```bash
 git clone https://github.com/jongsu-king/dft-paper-evidence
 python3 dft-paper-evidence/scripts/dft_evidence.py -h
 ```
 
-### 3.5 설치 확인
+### 3.5 Check the installation
 
 ```bash
 cd ~/.claude/skills/dft-paper-evidence
-python3 scripts/dft_evidence.py -h          # 명령 목록이 나오면 된다
-python3 -m unittest discover -s tests       # 자동 시험 273개, 1분 안팎
+python3 scripts/dft_evidence.py -h          # prints the command list
+python3 -m unittest discover -s tests       # 273 tests, about a minute
 ```
 
-마지막 줄에 `Ran 273 tests`와 `OK`가 나오면 정상이다(대소문자를 가리는 파일 시스템에서는 시험 둘을 건너뛰어 `OK (skipped=2)`).
+The last lines should read `Ran 273 tests` and `OK` (on a case-sensitive file system two tests are skipped: `OK (skipped=2)`).
 
-### 3.6 업데이트와 삭제
+### 3.6 Update and remove
 
 ```bash
-git -C ~/.claude/skills/dft-paper-evidence pull     # 업데이트
-rm -rf ~/.claude/skills/dft-paper-evidence          # 삭제
+git -C ~/.claude/skills/dft-paper-evidence pull     # update
+rm -rf ~/.claude/skills/dft-paper-evidence          # remove
 ```
 
-장부(`*.json`)는 사용자의 작업 폴더에 생기므로 스킬을 지워도 남는다.
+Ledgers (`*.json`) live in your own working folders and are not removed with the skill.
 
 ---
 
-## 4. 5분 따라 하기
+## 4. Five-minute walkthrough
 
-[`examples/water-dimer/`](examples/water-dimer)에 물 이합체 예제가 들어 있다. **출력 파일은 CP2K 2026.2 출력 형식에 맞춰 만든 합성 파일이다. 실제 계산 결과가 아니다**(각 파일 첫 줄에 적어 두었다). 숫자의 크기는 물 이합체와 비슷하게 맞췄다.
+[`examples/water-dimer/`](examples/water-dimer) holds a water-dimer example. **The output files are synthetic: written in the CP2K 2026.2 output format for this example, not produced by a real calculation** (the first line of each file says so). Their numbers are of the size you would expect for a water dimer.
 
-| 파일 | 계산 | 일부러 넣은 문제 |
+| File | Run | Planted problem |
 |---|---|---|
-| `runs/dimer_opt.out` | 이합체 구조 최적화(GEO_OPT), 완료 | - |
-| `runs/dimer_sp.out` | 최적화한 이합체의 단일점(ENERGY), 좌표 있음 | - |
-| `runs/frag_a.out`, `runs/frag_b.out` | 이합체 구조에서 잘라 낸 물 분자 두 개의 단일점 | - |
-| `runs/water_opt.out` | 물 분자 하나의 구조 최적화, 완료 | - |
-| `runs/water_opt_short.out` | 같은 물 분자의 구조 최적화 | 단계 한도에 걸려 끝남 |
-| `runs/*.inp` | 위 계산의 입력(고정 원자를 읽는 데 쓴다) | - |
-| `paper.md`, `paper_ko.md` | 지어낸 영어·한국어 원고 | 틀린 이름, 뒤집힌 부호, 근거 없는 값 등 |
+| `runs/dimer_opt.out` | dimer geometry optimisation (GEO_OPT), completed | - |
+| `runs/dimer_sp.out` | single point (ENERGY) of the optimised dimer, with coordinates | - |
+| `runs/frag_a.out`, `runs/frag_b.out` | single points of the two water molecules cut out of the dimer | - |
+| `runs/water_opt.out` | geometry optimisation of one water molecule, completed | - |
+| `runs/water_opt_short.out` | the same optimisation | stopped at the step limit |
+| `runs/*.inp` | inputs of these runs (read for fixed atoms) | - |
+| `paper.md`, `paper_ko.md` | made-up English and Korean manuscripts | wrong names, flipped sign, unsupported values and more |
 
-아래 명령은 모두 이 폴더에서 실행한다. 출력은 실제로 실행한 그대로다(절대 경로와 긴 줄만 줄였다).
+Run everything from that folder. The outputs below are verbatim (only absolute paths and long lines are shortened); English notes follow each block.
 
 ```bash
 cd examples/water-dimer
 ```
 
-### 4.1 장부 만들기: `scan`
+### 4.1 Build the ledger: `scan`
 
 ```bash
 python3 ../../scripts/dft_evidence.py scan runs -o dft_evidence.json
@@ -207,13 +215,14 @@ python3 ../../scripts/dft_evidence.py scan runs -o dft_evidence.json
 계산 6개: 사용 가능 5, 확인 필요 0, 사용 불가 1
 ```
 
-- 계산마다 `r1`, `r2` … ID가 붙는다. 다시 scan해도 같은 계산은 같은 ID를 유지한다.
-- `파일:행`은 장부에 적은 에너지가 출력의 몇 번째 줄에 있는지 가리킨다. 원고의 숫자를 따라가 확인할 때 이 줄을 연다.
-- `r6`은 최적화가 끝나지 않아 **사용 불가**다. `r5`와 `r6`은 시작 구조와 설정이 같다는 메모가 붙었다. 같은 계산을 두 번 돌린 것일 수 있다는 뜻이다.
+- Columns: ID | file:line | run type | composition | energy (Ha) | status | reasons and notes. The last line reads "6 runs: usable 5, check 0, unusable 1".
+- Each run gets an ID `r1`, `r2` …, which stays the same when you scan again.
+- `file:line` is the line of the output that holds the ledger energy. Open that line to trace a number in the manuscript.
+- `r6` is **unusable**: "geometry optimisation not finished (stopped at the step limit, 2 energies recorded)". `r5` and `r6` carry the note "same starting structure and settings as r6/r5: may not be independent runs", that is, possibly the same calculation run twice.
 
-### 4.2 차이값 만들기: `derive`
+### 4.2 Build derived values: `derive`
 
-상호작용 에너지: 이합체 단일점에서 이합체 구조 그대로 잘라 낸 두 조각을 뺀다.
+Interaction energy: the dimer single point minus the two fragments frozen in the dimer geometry.
 
 ```bash
 python3 ../../scripts/dft_evidence.py derive dft_evidence.json E_int "r2 - r3 - r4" --kind interaction
@@ -226,7 +235,9 @@ E_int = r2 - r3 - r4 = -0.227139 eV = -227.14 meV = -21.916 kJ/mol
 - (메모) 조각 좌표가 복합체 r2 안의 위치와 같고, 조각들이 겹치지 않게 복합체의 원자를 모두 덮는다(평행 이동 허용, 0.002 Å 안)
 ```
 
-결합 에너지: 이완한 이합체에서 따로 이완한 물 분자 두 개를 뺀다.
+Status: usable. Notes: "atom-centred basis: say whether BSSE was corrected" and "the fragment coordinates match their positions in complex r2 and together cover every atom of the complex exactly once (translation allowed, within 0.002 Å)".
+
+Binding energy: the relaxed dimer minus two separately relaxed water molecules.
 
 ```bash
 python3 ../../scripts/dft_evidence.py derive dft_evidence.json E_b "r1 - 2*r5" --kind binding
@@ -238,7 +249,7 @@ E_b = r1 - 2*r5 = -0.218012 eV = -218.01 meV = -21.035 kJ/mol
 - (메모) 원자 중심 기저라 BSSE 보정 여부를 밝혀야 한다
 ```
 
-변형 에너지: 이합체 구조 그대로의 조각에서 따로 이완한 물 분자 두 개를 뺀다.
+The deformation energy:
 
 ```bash
 python3 ../../scripts/dft_evidence.py derive dft_evidence.json E_def "r3 + r4 - 2*r5" --kind deformation
@@ -249,7 +260,7 @@ E_def = r3 + r4 - 2*r5 = 0.009126 eV = 9.13 meV = 0.881 kJ/mol
 상태: 사용 가능
 ```
 
-끝나지 않은 최적화(`r6`)를 기준으로 쓴 값:
+A value that uses the unfinished optimisation `r6` as reference:
 
 ```bash
 python3 ../../scripts/dft_evidence.py derive dft_evidence.json E_b_draft "r1 - 2*r6" --kind binding
@@ -263,15 +274,21 @@ E_b_draft = r1 - 2*r6 = -0.220621 eV = -220.62 meV = -21.287 kJ/mol
 - (메모) 원자 중심 기저라 BSSE 보정 여부를 밝혀야 한다
 ```
 
-E_int(−0.227) + E_def(+0.009) = E_b(−0.218)로 정의가 서로 맞는다. 차이값은 모두 장부에 저장되어 `audit`이 원고와 대조할 때 쓴다.
+`E_b_draft` is unusable: "r6 unusable (optimisation not finished …)" and "reference r6 is not a relaxed run. Without evidence that it is a single point on a separately relaxed structure, this is an interaction energy (E_int), not an adsorption or binding energy".
 
-### 4.3 장부 다시 보기: `show`
+E_int (−0.227) + E_def (+0.009) = E_b (−0.218), so the definitions agree. All derived values are stored in the ledger, where `audit` uses them.
+
+![Left: two optimisations of the same water molecule, one completed and one stopped at the step limit 1.3 meV higher. Right: energy levels of two relaxed molecules, the fragments cut from the dimer and the dimer, with E_def +9.1, E_int -227.1 and E_b -218.0 meV](docs/images/energies.en.png)
+
+*Left: the energies printed in `water_opt.out` (r5) and `water_opt_short.out` (r6). The unfinished run stops 1.3 meV higher, and because it enters twice, `E_b_draft` is off by 2.6 meV. Right: the three derived values as differences between levels, with the molecules drawn from the coordinates in the outputs. All numbers come from the synthetic example.*
+
+### 4.3 Look at the ledger: `show`
 
 ```bash
 python3 ../../scripts/dft_evidence.py show dft_evidence.json
 ```
 
-계산 표(4.1과 같다) 뒤에 차이값 표가 붙는다.
+The run table (as in 4.1) is followed by the derived values (`차이값`): name | kind | formula | eV | kJ/mol | status | reasons and notes.
 
 ```text
 ### 차이값
@@ -284,9 +301,13 @@ python3 ../../scripts/dft_evidence.py show dft_evidence.json
 | E_b_draft | binding | r1 - 2*r6 | -0.220621 | -21.287 | 사용 불가 | r6 사용 불가(…); 기준 r6이(가) 이완 계산이 아니다. … |
 ```
 
-### 4.4 Methods에 쓸 설정: `settings`
+![Rendered output of show: the table of six runs, of which r6 is unusable, followed by the table of four derived values, of which E_b_draft is unusable](docs/images/ledger.png)
 
-결과에 쓴 계산만 골라 본다.
+*The complete `show` output for the synthetic example, with its Markdown rendered. Only the path of the base folder is shortened.*
+
+### 4.4 Settings for Methods: `settings`
+
+Select only the runs used as results.
 
 ```bash
 python3 ../../scripts/dft_evidence.py settings dft_evidence.json --ids r1,r2,r3,r4,r5
@@ -318,11 +339,13 @@ python3 ../../scripts/dft_evidence.py settings dft_evidence.json --ids r1,r2,r3,
 - 스핀 처리(스핀 분극, 비공선, 스핀-궤도 결합)
 ```
 
-`cutoff_Ry`는 CP2K가 하트리로 출력한 200을 Ry로 바꾼 값이다. `fixed_atoms`가 다른 것은 단일점 계산에는 고정 원자 기록이 없어서다. "따로 확인할 것"은 출력에 없는 정보라서 입력 파일이나 연구 노트에서 찾아야 한다. 에이전트는 찾지 못한 항목을 짐작으로 채우지 않고 빠진 항목으로 알린다.
+- "Common settings": program, functional, cutoff, basis per element. `cutoff_Ry` is the Hartree value 200 printed by CP2K, converted to Ry.
+- "Settings that differ between runs": `fixed_atoms` is 0 for the optimisations and "not recorded" for the single points, which have no fixed-atom record.
+- "Not in the outputs, check separately": source of the structure, slab and vacuum thickness; convergence tests for cutoff, k-points and cell; BSSE and dipole corrections; frequencies (minimum check) and zero-point energy; optimisation criteria (force, displacement); spin treatment. These are not in the outputs and must be found in the input files or research notes; the agent reports any it cannot find as missing, without guessing.
 
-### 4.5 원고 대조: `audit`
+### 4.5 Audit the manuscript: `audit`
 
-[`paper.md`](examples/water-dimer/paper.md)에는 일부러 실수를 넣었다.
+[`paper.md`](examples/water-dimer/paper.md) contains planted mistakes.
 
 ```bash
 python3 ../../scripts/dft_evidence.py audit dft_evidence.json paper.md
@@ -348,28 +371,30 @@ python3 ../../scripts/dft_evidence.py audit dft_evidence.json paper.md
 검사하지 않은 것: 그림 속 숫자, 길이·각도·전하, 글로 쓴 주장. 표는 첫 줄을 머리로 보고 열마다 이름·단위를 붙인다.
 ```
 
-원고의 각 줄이 어떻게 판정되었는지:
+Columns: verdict | location | value | evidence and reason. The summary reads "11 values: unusable value 1, wrong name 2, mismatch 1, no evidence 1, check 1, literature value 1, match 4", and the footer "Not checked: numbers in figures, lengths, angles and charges, claims made in words. Tables take the first row as the header and attach a name and unit to each column."
 
-| 행 | 원고 | 판정 |
+Line by line:
+
+| Line | Manuscript | Verdict |
 |---|---|---|
-| 4 | `All calculations used the PBE functional with a 400 Ry density cutoff.` | 일치: 장부의 컷오프 |
-| 6 | `The interaction energy of the water dimer is −0.227 eV.` | 일치 |
-| 8 | `The binding energy (−0.227 eV) shows that the dimer is weakly bound.` | 이름 틀림: −0.227은 상호작용 에너지다 |
-| 10 | `From the first optimisation, the binding energy is −0.221 eV.` | 사용 불가 값: 끝나지 않은 최적화(r6)에서 나왔다 |
-| 12 | `The deformation energy is −0.0091 eV.` | 불일치: 부호가 반대다 |
-| 14 | `The interaction energy per molecule is −0.227 eV.` | 확인 필요: 분자 수로 나눈 값이라는데 숫자는 나누기 전 값과 같다 |
-| 16 | `The Gibbs free energy of binding is −0.218 eV.` | 이름 틀림: 장부 값은 전자 에너지다 |
-| 18 | `A second configuration gives an interaction energy of −0.25 eV.` | 근거 없음 |
-| 20 | `A previous study reported −0.24 eV with a larger basis set [12].` | 문헌값: 인용한 논문에서 확인할 값 |
-| 24 | 표의 `−0.227`, `−0.218` | 일치: 열 머리 `E_int (eV)`, `E_b (eV)`로 이름과 단위를 붙였다 |
+| 4 | `All calculations used the PBE functional with a 400 Ry density cutoff.` | match: the ledger cutoff |
+| 6 | `The interaction energy of the water dimer is −0.227 eV.` | match |
+| 8 | `The binding energy (−0.227 eV) shows that the dimer is weakly bound.` | wrong name: −0.227 is the interaction energy |
+| 10 | `From the first optimisation, the binding energy is −0.221 eV.` | unusable value: it comes from the unfinished optimisation r6 |
+| 12 | `The deformation energy is −0.0091 eV.` | mismatch: opposite sign |
+| 14 | `The interaction energy per molecule is −0.227 eV.` | check: called "per molecule" but equal to the undivided value |
+| 16 | `The Gibbs free energy of binding is −0.218 eV.` | wrong name: the ledger value is an electronic energy |
+| 18 | `A second configuration gives an interaction energy of −0.25 eV.` | no evidence |
+| 20 | `A previous study reported −0.24 eV with a larger basis set [12].` | literature value: check it in the cited paper |
+| 24 | table cells `−0.227`, `−0.218` | match: names and units come from the column headers `E_int (eV)`, `E_b (eV)` |
 
-`--strict`를 붙이면 고쳐야 할 판정이 있을 때 종료 코드 1로 끝난다. 원고를 내기 전 마지막 점검이나 자동화에 쓴다.
+With `--strict` the command exits with 1 when something must be fixed, for a last check before submission or in automation:
 
 ```bash
 python3 ../../scripts/dft_evidence.py audit dft_evidence.json paper.md --strict; echo $?    # 1
 ```
 
-한국어 원고도 같은 방식으로 읽는다.
+Korean manuscripts are read the same way:
 
 ```bash
 python3 ../../scripts/dft_evidence.py audit dft_evidence.json paper_ko.md
@@ -389,11 +414,11 @@ python3 ../../scripts/dft_evidence.py audit dft_evidence.json paper_ko.md
 검사하지 않은 것: 그림 속 숫자, 길이·각도·전하, 글로 쓴 주장. 표는 첫 줄을 머리로 보고 열마다 이름·단위를 붙인다.
 ```
 
-`0.009 eV`는 유효숫자가 하나뿐이라 우연히 같은 값일 수 있어 "일치"로 단정하지 않았다. `0.0091`처럼 두 자리 이상 쓰면 대조된다.
+`0.009 eV` has a single significant digit and could match by chance, so it is not called a match ("too few digits or several candidates; cannot tell the source"). Written as `0.0091` it would be checked. `500 Ry` gets "no such cutoff in the ledger; ledger cutoff: 400 Ry".
 
-### 4.6 정리
+### 4.6 Clean up
 
-장부는 일반 JSON 파일이다. 지우면 끝이다(`.gitignore`가 `*.json`을 빼므로 저장소에도 들어가지 않는다).
+The ledger is an ordinary JSON file; delete it when done. (`.gitignore` excludes `*.json`, so ledgers never enter the repository.)
 
 ```bash
 rm dft_evidence.json
@@ -401,89 +426,89 @@ rm dft_evidence.json
 
 ---
 
-## 5. 에이전트에게 맡기기
+## 5. Using it through an agent
 
-### 5.1 이렇게 말하면 된다
+### 5.1 What to say
 
-| 하고 싶은 일 | 요청 예 |
+| Goal | Example request |
 |---|---|
-| 수렴 확인 | "이 폴더 계산들 수렴했는지 보고 논문에 써도 되는지 알려줘" |
-| 차이값 정리 | "Pt(111) 위 물 흡착 에너지 정리해줘", "상호작용 에너지랑 변형 에너지 나눠서 계산해줘" |
-| Methods 문단 | "이 계산들로 Computational Methods 문단 써줘" |
-| Results 문단 | "계산 결과로 Results 문단 써줘. 흡착 에너지 표도 같이" |
-| 원고 점검 | "draft.tex 숫자가 계산이랑 맞는지 봐줘", "SI 표 값 다 근거 있는지 확인해줘" |
-| Word 원고 | "paper.docx 숫자 확인해줘"(에이전트가 pandoc으로 임시 Markdown을 만들어 대조하고 원본은 건드리지 않는다) |
+| Convergence check | "Check whether the runs in this folder converged and can go into the paper" |
+| Energy differences | "Tabulate the water adsorption energies on Pt(111)", "Split the binding energy into interaction and deformation energies" |
+| Methods | "Write the Computational Methods paragraph from these runs" |
+| Results | "Write the Results paragraph with a table of adsorption energies" |
+| Manuscript audit | "Check that the numbers in draft.tex match the calculations", "Is every value in the SI tables backed by a run?" |
+| Word manuscript | "Check the numbers in paper.docx" (the agent converts it to a temporary Markdown file with pandoc and leaves the original untouched) |
 
-계산 입력을 새로 만들거나 작업을 제출하는 일, 문장만 다듬는 일에는 이 스킬이 쓰이지 않는다.
+The skill is not used for writing inputs, submitting jobs or polishing prose only.
 
-### 5.2 에이전트가 하는 일
+### 5.2 What the agent does
 
-`SKILL.md`에 적힌 순서다. 순서는 항상 **출력 → 장부 → 글**이고, 장부를 거친 숫자만 글에 들어간다.
+This is the order written in `SKILL.md`. It is always **outputs → ledger → text**, and only numbers that went through the ledger go into the text.
 
-1. **장부 만들기.** 사용자의 작업 폴더에서 `scan`한다. 글을 쓸 때는 결과로 쓸 계산만, 원고를 점검할 때는 실패한 계산까지 주제 폴더 전체를 넣는다. 실패한 계산이 장부에 없으면 그 값이 "사용 불가 값" 대신 "근거 없음"으로 나오기 때문이다. 출력이 원격 서버에만 있으면 어떤 파일이 필요한지 말하고 사용자에게 가져오게 하거나 허락을 받는다.
-2. **상태 설명.** 사용 가능·확인 필요·사용 불가를 설명하고, "사용 가능"은 제대로 끝났다는 뜻일 뿐 물리적으로 옳다는 뜻이 아님을 밝힌다. 컷오프·k점·슬랩 수렴, 자성 상태, 초기 구조는 사용자에게 묻는다. 프로젝트·폴더 이름이 출력의 조성과 다르면 출력을 믿고 알린다.
-3. **차이값.** 손이나 즉석 코드로 빼지 않고 `derive`를 쓴다. `--kind`는 무엇을 뺐는지로 고른다. 경고를 없애려고 `--kind`를 바꾸지 않는다. 대신 이름을 바꾸거나 빠진 기준 계산을 알린다.
-4. **Methods.** `settings --ids`로 결과에 쓴 계산만 본다. "공통 설정"만 본문에 쓰고, "계산마다 다른 설정"은 이유를 확인한 뒤 따로 쓴다. "따로 확인할 것"은 입력 파일에서 찾고, 없으면 흔한 값이라도 짐작하지 않고 빠진 항목으로 보고한다. 참고문헌은 출력에 적힌 DOI 가운데 실제로 쓴 방법만 골라 서지 정보를 확인한 뒤 인용한다.
-5. **Results.** 문장의 값마다 장부 이름을 짝짓는다. 차이가 수렴 오차보다 작으면 순서를 주장하지 않는다. 정적 DFT로 이동도·수명·소자 효율을 말하지 않고, Kohn–Sham 갭을 광학 갭이라 부르지 않는다.
-6. **원고 점검.** 원고에 적힌 차이값(흡착·상호작용·변형 에너지 등)은 audit 전에 `derive`로 장부에 만들어 둔다. 장부에 없으면 모두 "근거 없음"으로 나오고, 실패한 계산으로 구한 값도 "사용 불가 값" 대신 "근거 없음"이 된다. 그다음 `\input`·`\import`로 나뉜 파일까지 모두 넘겨 `audit`하고, 판정마다 [10.7절](#107-판정과-할-일)의 할 일을 따른다. 스크립트가 읽지 못한 줄과 스크립트가 못 보는 것(두 줄 머리 표, 그림 속 숫자, 거리·각도·전하, 말로 쓴 주장)은 직접 본다.
+1. **Ledger.** It runs `scan` in the user's working folder. When writing, it scans only the runs used as results. When auditing, it scans the whole topic folder including failed runs, because a failed run missing from the ledger shows up as "no evidence" instead of "unusable value". If the outputs are only on a remote server, it says which files are needed and has the user fetch them or asks for permission.
+2. **Status.** It explains usable, check and unusable, and says that "usable" means the run finished properly, not that it is physically right. It asks the user about cutoff, k-point and slab convergence, the magnetic state and the starting structure. When project or folder names disagree with the composition in the output, it trusts the output and says so.
+3. **Differences.** It never subtracts by hand or with ad-hoc code; it uses `derive`. It picks `--kind` by what was subtracted, and it never changes `--kind` to silence a warning. Instead it renames the quantity or names the missing reference calculation.
+4. **Methods.** It runs `settings --ids` on the runs used as results. Only the common settings go into the main text; settings that differ are written separately once the reason is confirmed. Items under "check separately" are looked up in the input files; if they are not there, they are reported as missing, never guessed, even for common values. Citations are picked from the DOIs printed in the outputs, only for methods actually used, after checking the bibliographic data.
+5. **Results.** Every value in a sentence is paired with a ledger name. No ordering is claimed when a difference is smaller than the convergence error. It does not infer mobility, lifetime or device efficiency from static DFT, and does not call a Kohn–Sham gap an optical gap.
+6. **Audit.** Before auditing, it builds every energy difference the manuscript reports (adsorption, interaction, deformation energies …) with `derive`; differences missing from the ledger all come out as "no evidence", even values from failed runs that should be "unusable value". It passes every file of a split manuscript (`\input`, `\import`) to `audit` and acts on each verdict as in [§10.7](#107-verdicts-and-what-to-do). It checks by hand the lines the script could not read and what the script cannot see (two-row table headers, numbers in figures, distances, angles, charges, claims in words).
 
-### 5.3 보고 형식
+### 5.3 Report format
 
-짧게, 이 순서로 보고한다.
+Short, in this order:
 
-1. 지금 논문에 넣어도 되는지 한 줄 결론
-2. 고쳐야 할 것: 위치, 지금 값, 맞는 값, 근거(파일:행)
-3. 사용자가 정할 것: 용어 선택, 빠진 계산, 출처를 모르는 값
-4. 글을 썼다면 그 글과, 값마다 근거를 적은 표
+1. One line: can this go into the paper now?
+2. What must be fixed: location, current value, correct value, evidence (file:line)
+3. What the user must decide: wording, missing calculations, values of unknown origin
+4. If text was written: the text and a table of evidence for each value
 
-문제없는 항목은 개수만 알린다. 원고는 사용자가 요청할 때만 고치고, 과학적 의미가 바뀌는 수정(용어, 부호, 주장의 세기)은 먼저 알린다.
+Items without problems are reported as counts only. The manuscript is edited only on request, and changes to the scientific meaning (term, sign, strength of a claim) are announced first.
 
 ---
 
-## 6. 명령 참조
+## 6. Command reference
 
-모든 명령은 같은 형식이다.
+All commands share one form:
 
 ```bash
-python3 scripts/dft_evidence.py <명령> [옵션] …
-python3 scripts/dft_evidence.py <명령> -h      # 명령별 도움말
+python3 scripts/dft_evidence.py <command> [options] …
+python3 scripts/dft_evidence.py <command> -h      # help for one command
 ```
 
-| 종료 코드 | 뜻 |
+| Exit code | Meaning |
 |---|---|
-| 0 | 정상(판정 결과와 상관없다. `audit --strict`만 예외) |
-| 1 | 잘못된 경로·ID·식, `audit --strict`가 문제를 찾음, 파일이 없음 등 |
-| 2 | 옵션을 잘못 씀(argparse 오류) |
+| 0 | success, whatever the verdicts (except `audit --strict`) |
+| 1 | bad path, ID or formula; `audit --strict` found problems; missing file |
+| 2 | wrong options (argparse error) |
 
-결과는 표준 출력으로 나온다. 오류와, 장부를 읽을 때 원본이 바뀐 것을 알리는 `주의: rN: 장부를 만든 뒤 원본 파일이 바뀌었다 …`는 표준 오류로 나온다. 단 `settings`의 `주의: rN은(는) 결과로 쓸 수 있는 상태가 아니다.`와 `drop --restore`의 `주의:` 줄은 표준 출력에 나온다. 표는 Markdown이라 그대로 문서에 붙일 수 있다.
+Results go to standard output. Errors, and the `주의: rN: 장부를 만든 뒤 원본 파일이 바뀌었다 …` warning ("warning: the output changed after the ledger was built") printed when a ledger is loaded, go to standard error. Two other `주의:` ("warning") lines go to standard output: the `settings` warning `주의: rN은(는) 결과로 쓸 수 있는 상태가 아니다.` and the `주의:` lines of `drop --restore`. Tables are Markdown and can be pasted into documents as they are.
 
-### 6.1 `scan`: 출력을 읽어 장부 만들기
+### 6.1 `scan`: read outputs into the ledger
 
 ```text
 scan [-o LEDGER] paths [paths ...]
 ```
 
-| 인자 | 뜻 |
+| Argument | Meaning |
 |---|---|
-| `paths` | 출력 파일이나 폴더. 여러 개 줄 수 있다 |
-| `-o`, `--ledger` | 장부 경로. 기본값은 현재 폴더의 `dft_evidence.json`. 이미 있으면 갱신한다 |
+| `paths` | output files or folders; several are allowed |
+| `-o`, `--ledger` | ledger path, default `dft_evidence.json` in the current folder; updated if it exists |
 
-**어떤 파일을 읽는가**
+**Which files are read**
 
-- 폴더를 주면 하위 폴더까지 훑어 이름이 `.out`, `.log`, `.pwo`로 끝나는 파일(대소문자 무관)만 읽는다. 이름이 `.`으로 시작하는 파일은 건너뛴다.
-- 심볼릭 링크인 하위 폴더도 따라 들어간다(링크 대상의 실제 경로에서 따로 훑으므로 링크 폴더가 길게 이어져도 된다). 같은 폴더·파일은 링크로 여러 번 닿거나 이름 철자(대소문자 등)가 달라도 한 번만 읽는다(경로가 아니라 파일 번호로 본다). 자기를 품은 폴더(조상 폴더)를 가리키는 링크는 따라가지 않고 `자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음: …`으로 알린다.
-- 읽지 못한 것은 알린다. 권한이 없어 열지 못한 파일·폴더(권한 없는 곳을 가리키는 링크 포함)는 `**열지 못한 파일·폴더 N개(장부에 넣지 못했다):** …`, 이름이 출력인데 가리키는 파일이 없는 링크는 `가리키는 파일이 없는 링크 N개는 읽지 못함: …`, 그 밖에 가리키는 곳이 없는 링크(빠진 디스크의 폴더 링크일 수 있다)는 `그 밖에 가리키는 곳이 없는 링크 N개(…): …`로 나온다. 목록은 10개까지 보이고 나머지는 개수만 적는다. 나머지 출력은 그대로 장부에 들어간다.
-- 파일을 직접 주면 확장자와 상관없이 읽는다.
-- 파일 안에서 `PROGRAM STARTED AT`(CP2K) 또는 `Program PWSCF … starts on`(QE pw.x)을 만날 때마다 새 실행으로 본다. 한 파일에 실행이 여러 개 이어져 있으면 각각 따로 장부에 들어간다. CP2K와 QE가 섞여 있어도 된다.
-- CP2K·QE 실행이 하나도 없는 파일은 오류 없이 건너뛰고 `CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀`이라고 알린다.
-- 없는 경로를 주면 `없는 경로: …`로, 깨진 링크를 주면 `깨진 링크: …`로, 권한이 없어 열지 못하는 경로는 `열지 못한 경로: … (Permission denied)`로, FIFO·장치처럼 일반 파일이 아닌 것(`<(…)` 프로세스 치환 포함)은 `일반 파일이 아니다: …`로 끝나고(종료 코드 1) 장부를 쓰지 않는다.
-- 출력 옆의 입력 파일도 읽기만 한다. CP2K는 구조 최적화(GEO_OPT·CELL_OPT)와 MD의 고정 원자 수를 세려고 출력에 적힌 입력 파일(확장자 무관, `@INCLUDE`·`@SET`·`@IF` 포함)을 본다. 출력에 적힌 이름이 50바이트로 잘렸으면 출력 폴더의 `.inp`·`.in`·`.cp2k` 가운데 `PROJECT`와 `RUN_TYPE`이 같은 것을 찾는다(하나로 정해질 때만 쓴다). QE는 k점과 외력을 읽으려고 출력의 `Reading input from` 파일이나 `<출력 이름>.in`·`.pwi`를 본다.
+- A folder is walked recursively, reading files whose names end in `.out`, `.log` or `.pwo` (any case). Files whose names start with `.` are skipped.
+- Subfolders that are symbolic links are followed (each link target is walked from its real path, so long chains of linked folders are fine). A folder or file reached through several links, or under another spelling (letter case, for example), is read once: folders and files are identified by their file number, not their path. A link that points to a folder containing it (an ancestor) is not followed and is listed as `자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음: …` ("N links pointing to a folder that contains them were not followed").
+- What cannot be read is reported. Files and folders that cannot be opened (no permission, including links into such places) appear as `**열지 못한 파일·폴더 N개(장부에 넣지 못했다):** …` ("N files or folders could not be opened (not entered in the ledger)"); a link with an output name whose target is missing as `가리키는 파일이 없는 링크 N개는 읽지 못함: …` ("N links whose target is missing could not be read"); any other link whose target is missing (possibly a folder on a disk that is not mounted) as `그 밖에 가리키는 곳이 없는 링크 N개(…): …` ("N other links point to nothing (if they were folder links, the outputs below them were not read)"). Each list shows up to 10 entries and then a count. The other outputs are entered as usual.
+- A file named on the command line is read whatever its extension.
+- Every line `PROGRAM STARTED AT` (CP2K) or `Program PWSCF … starts on` (QE pw.x) starts a new run. Several runs appended in one file each get their own ledger record, even CP2K and QE mixed.
+- A file without any CP2K or QE run is skipped without error and counted in `CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀` ("N files that are not CP2K or QE outputs were skipped").
+- A path that does not exist stops the command with `없는 경로: …` ("no such path"), a broken link with `깨진 링크: …` ("broken link"), a path that cannot be opened for lack of permission with `열지 못한 경로: … (Permission denied)` ("path could not be opened"), and something that is not a regular file (a FIFO, a device, a `<(…)` process substitution) with `일반 파일이 아니다: …` ("not a regular file"); all exit 1 and no ledger is written.
+- Input files next to the outputs are read, never written. CP2K: the input file named in the output (`CP2K| Input file name`, any extension, with `@INCLUDE`, `@SET`, `@IF`), to count the fixed atoms of GEO_OPT, CELL_OPT and MD runs; if the output cut that name at 50 bytes, the `.inp`, `.in` and `.cp2k` files in the output's folder are searched for one with the same `PROJECT` and `RUN_TYPE`, used only if exactly one matches ([§9.6](#96-fixed-atoms)). QE: the file named by `Reading input from`, then `<output stem>.in`, then `<output stem>.pwi`, for k-points and external forces ([§8.3](#83-quantum-espresso-pwx)).
 
-**다시 scan하면**
+**Scanning again**
 
-- 같은 계산(같은 파일의 같은 순번 실행)은 ID를 유지한다. 새 계산은 다음 번호를 받고, 사라진 계산의 번호는 다시 쓰지 않는다.
-- 지정한 경로의 파일은 바뀌었든 아니든 처음부터 다시 읽는다. 지정하지 않은 경로의 계산은 장부에 그대로 남는다.
-- 에너지나 상태가 바뀐 계산과 차이값은 `지난 검사 뒤 바뀐 계산:` 아래에 알린다.
+- The same run (same file, same run position) keeps its ID. New runs get the next number; numbers of vanished runs are never reused.
+- Files under the given paths are reparsed from scratch, changed or not. Runs from paths not given stay in the ledger unchanged.
+- Runs and derived values whose energy or status changed are listed under `지난 검사 뒤 바뀐 계산:` ("changed since the last scan"):
 
 ```text
 지난 검사 뒤 바뀐 계산:
@@ -491,31 +516,22 @@ scan [-o LEDGER] paths [paths ...]
 - E_b: 사용 가능 -0.218012 eV → 사용 가능 -0.212570 eV
 ```
 
-- 같은 파일 뒤에 실행이 새로 붙으면(다시 돌린 계산) 새 실행은 새 ID를 받고, 앞 실행을 쓰는 차이값은 "확인 필요"가 된다. 식을 새 ID로 고치라는 뜻이다.
-- 원본 파일이 없어지면 그 계산은 장부에 남고 `원본 파일이 없다`가 붙는다(scan을 기다리지 않고 장부를 읽는 모든 명령이 알아챈다). 사용 가능이던 계산은 "확인 필요"가 되고, 사용 불가이던 계산은 그대로 사용 불가다. 권한 때문에 열지 못하면 `원본 파일을 열지 못한다`가 같은 방식으로 붙는다. 파일이 돌아오면 표시를 거둔다. 폴더를 옮기거나 파일 이름을 바꾼 뒤 새 위치를 scan하면, 내용이 그대로인 파일은 옛 ID를 이어받는다([8.5절](#85-장부를-만든-뒤-바뀐-파일)). 파일 안에서 실행이 사라지면 그 계산은 장부에서 빠지고(`drop`으로 뺀 실행이면 뺀 목록에서도 지운다), 그 계산을 쓰던 차이값은 "사용 불가"가 되며 지난 값을 보여 준다.
-- `drop`으로 뺀 계산은 다시 넣지 않는다([6.3절](#63-drop-계산-빼기와-되살리기)).
+- When a new run is appended to a file (a rerun), it gets a new ID and every derived value that uses the earlier run becomes "check", telling you to update the formula to the new ID.
+- If an output file disappears, its run stays in the ledger with `원본 파일이 없다` ("source file missing"); every command that loads the ledger notices this, without waiting for a scan, and removes the mark when the file comes back. A file that cannot be opened for lack of permission gets `원본 파일을 열지 못한다` ("source file cannot be opened") the same way. A usable run becomes "check", an unusable run stays unusable. If a run disappears from a file, its record is removed (a run removed with `drop` is also cleared from the dropped list) and derived values that used it become "unusable", showing their last value.
+- After a folder is moved or a file renamed, scanning the new place lets files whose content is unchanged keep their old IDs; see [§8.5](#85-outputs-changed-after-scanning).
+- Runs removed with `drop` are not added back ([§6.3](#63-drop-remove-and-restore-runs)).
 
-**표의 열**
+**Table columns**: ID; file:line (path relative to the base folder and the line of the ledger energy); run type (CP2K `GEO_OPT`, `ENERGY` …, QE `scf`, `relax`, `vc-relax` …); composition (C and H first when carbon is present; ghost atoms excluded); energy in Hartree with 8 decimals; status; reasons and notes.
 
-| 열 | 내용 |
-|---|---|
-| ID | `r1`, `r2` … |
-| 파일:행 | 기준 폴더에서 본 상대 경로와 장부 에너지가 있는 줄 |
-| 종류 | 실행 종류(CP2K `GEO_OPT`, `ENERGY` …, QE `scf`, `relax`, `vc-relax` …) |
-| 조성 | 원소별 원자 수(탄소가 있으면 C, H 먼저). 유령 원자는 뺀다 |
-| 에너지 (Ha) | 마지막 에너지, 하트리, 소수 8자리 |
-| 상태 | 사용 가능, 확인 필요, 사용 불가 |
-| 이유·메모 | 상태의 이유와 메모 |
-
-### 6.2 `show`: 장부 다시 보기
+### 6.2 `show`: look at the ledger
 
 ```text
 show [--ids IDS] ledger
 ```
 
-`scan`과 같은 계산 표를 보여 주고, 차이값이 있으면 `### 차이값` 표를 덧붙인다. `--ids r1,r3`처럼 주면 계산 표만 그 ID로 거른다(차이값 표는 다 보여 준다). ID는 쉼표나 빈칸으로 나눈다. 장부를 고치지 않는다.
+Prints the same run table as `scan`, followed by the `### 차이값` (derived values) table. `--ids r1,r3` filters the run table only (all derived values are always shown). IDs are separated by commas or spaces. The ledger is not changed.
 
-### 6.3 `drop`: 계산 빼기와 되살리기
+### 6.3 `drop`: remove and restore runs
 
 ```text
 drop [--restore] ledger ids
@@ -526,43 +542,36 @@ python3 scripts/dft_evidence.py drop dft_evidence.json r4,r6
 python3 scripts/dft_evidence.py drop dft_evidence.json r4 --restore
 ```
 
-- 잘못 넣은 계산(다른 주제의 출력, 시험 삼아 돌린 계산)을 장부에서 뺀다. **출력 파일은 건드리지 않는다.**
-- 뺀 계산은 같은 폴더를 다시 scan해도 넣지 않는다. scan은 `drop 으로 뺀 계산 N개는 다시 넣지 않음(되살리기: drop --restore)`이라고 알리고, 뺀 뒤 그 출력이 바뀌었으면 따로 알린다.
-- 그 계산을 쓰던 차이값은 "사용 불가"(`재료가 된 계산 rN이(가) 장부에 없다`)가 되고 `영향받은 차이값: …`으로 알린다.
-- `--restore`는 뺀 계산을 되살린다. 마지막 scan 때의 값이므로 다시 scan하라고 알린다.
+- Removes runs added by mistake (another project's outputs, trial runs) from the ledger. **Output files are not touched.**
+- Dropped runs are not added back when the folder is scanned again; scan says `drop 으로 뺀 계산 N개는 다시 넣지 않음(되살리기: drop --restore)` ("N dropped runs not re-added; restore with drop --restore") and reports if a dropped output changed.
+- Derived values that used a dropped run become "unusable" (`재료가 된 계산 rN이(가) 장부에 없다`, "input run rN is not in the ledger") and are listed as `영향받은 차이값: …` ("affected derived values").
+- `--restore` brings dropped runs back with the values of their last scan, and asks you to scan again.
 
-### 6.4 `derive`: 차이값 만들기
+### 6.4 `derive`: build a derived value
 
 ```text
 derive --kind {interaction,adsorption,binding,deformation,relative,other} [--per PER] ledger name formula
 ```
 
-| 인자 | 뜻 |
+| Argument | Meaning |
 |---|---|
-| `name` | 차이값 이름. 빈칸·한글도 된다(`"흡착 에너지 (PBE)"`). 같은 이름으로 다시 만들면 경고 없이 덮어쓴다 |
-| `formula` | 식. 예: `"r3 - r1 - 2*r2"`([9.1절](#91-식-문법)) |
-| `--kind` | 차이값 종류. 반드시 준다. 종류마다 검사가 다르다([9.2절](#92---kind-고르기)) |
-| `--per` | 전체를 나눌 수(화학식 단위 수, 분자 수 등). 0보다 커야 한다. 기본값 1 |
+| `name` | name of the value; spaces and non-ASCII are fine (`"E_ads (PBE)"`). Deriving an existing name replaces it without warning |
+| `formula` | e.g. `"r3 - r1 - 2*r2"` ([§9.1](#91-formula-syntax)) |
+| `--kind` | required; each kind runs different checks ([§9.2](#92-choosing---kind)) |
+| `--per` | divide the whole value by this number (formula units, molecules …); must be > 0; default 1 |
 
-출력 형식:
-
-```text
-<이름> = <식> = <값> eV = <값> meV = <값> kJ/mol
-상태: <사용 가능|확인 필요|사용 불가>
-- <이유>             ← 상태를 낮춘 이유
-- (메모) <메모>      ← 상태는 그대로 두고 알리는 것
-```
-
-항 가운데 에너지가 없는 계산이 있으면 첫 줄이 `<이름>: 값을 낼 수 없음`이고 상태는 사용 불가다(종료 코드 0, 장부에는 `value_eV: null`로 저장된다).
+Output format:
 
 ```text
-E_int: 값을 낼 수 없음
-상태: 사용 불가
-- r4 사용 불가(에너지가 한 번도 출력되지 않았다; 정상 종료 문구 없음(실행 중이거나 중간에 끊김))
-- (메모) …
+<name> = <formula> = <value> eV = <value> meV = <value> kJ/mol
+상태: <사용 가능|확인 필요|사용 불가>        ← status: usable | check | unusable
+- <reason>             ← why the status was lowered
+- (메모) <note>         ← information that does not change the status
 ```
 
-`--per 2`를 주면 식이 `(r1 - 2*r5)/2`로 표시되고 나눈 값이 저장된다. 원자 수 균형 같은 검사는 나누기 전 식으로 한다. 상태와 상관없이 종료 코드는 0이다. 식이 틀리면 `식을 읽지 못했다: …`, 장부에 없는 ID면 `장부에 없는 ID: …`로 끝난다(종료 코드 1).
+If a term has no energy (for example a run with `에너지가 한 번도 출력되지 않았다`, "no energy was ever printed"), the first line is `<name>: 값을 낼 수 없음` ("no value can be given") instead, the status is unusable, the exit code is still 0 and the entry is stored with `value_eV` null.
+
+With `--per 2` the formula is shown as `(r1 - 2*r5)/2` and the divided value is stored; balance checks still use the undivided formula. The exit code is 0 whatever the status. A bad formula stops with `식을 읽지 못했다: …` ("could not read the formula") and an unknown ID with `장부에 없는 ID: …` ("ID not in the ledger"), both exit 1.
 
 ```text
 E_b_per = (r1 - 2*r5)/2 = -0.109006 eV = -109.01 meV = -10.517 kJ/mol
@@ -570,24 +579,22 @@ E_b_per = (r1 - 2*r5)/2 = -0.109006 eV = -109.01 meV = -10.517 kJ/mol
 - (메모) 원자 중심 기저라 BSSE 보정 여부를 밝혀야 한다
 ```
 
-### 6.5 `settings`: Methods에 쓸 설정
+### 6.5 `settings`: settings for Methods
 
 ```text
 settings [--ids IDS] ledger
 ```
 
-`--ids`가 없으면 장부의 모든 계산(사용 불가 포함)을 본다. 결과에 쓴 계산만 `--ids`로 고르는 것이 맞다. 출력 순서:
+Without `--ids` every run in the ledger is used, unusable ones included; select the runs used as results with `--ids`. Output, in order:
 
-1. `### 공통 설정`: 고른 계산이 모두 같은 값. 첫 줄은 항상 `program`(프로그램과 버전)이다. 이 행만은 버전이 달라도 공통 설정에 남고, 여러 버전이 쉼표로 나온다(`CP2K 2025.2, CP2K 2026.2`).
-2. 주기 계산인데 k점 기록이 없는 CP2K 계산이 있으면 그 사실을 알리는 한 줄.
-3. `### 계산마다 다른 설정`: 값이 다른 항목. `값 ← 계산` 형식. 출력에 없으면 `기록 없음`.
-4. `### 출력만으로 알 수 없어 따로 확인할 것`: 항상 나오는 항목(구조 출처·슬랩·진공 두께, 수렴 시험, BSSE·쌍극자 보정, 진동수·영점 에너지)과 조건에 따라 붙는 항목(고정한 원자(고른 계산에 고정 원자 기록이 하나도 없을 때 첫 항목 뒤에 붙는다), 최적화 기준, QE k점 격자, EXX q점 격자, 외력, 자화 구속, 스핀 처리, 셀 최적화 목표 압력).
-5. `### 프로그램이 출력에 적은 참고문헌 DOI`: CP2K 출력에 적힌 DOI. 쓰지 않은 라이브러리의 문헌도 섞여 있으므로 쓴 방법에 해당하는 것만 골라 확인한 뒤 인용한다.
-6. 고른 계산에 쓸 수 없는 상태가 있으면 `주의: rN은(는) 결과로 쓸 수 있는 상태가 아니다.`
+1. `### 공통 설정` (common settings): values shared by all selected runs. The first row is always `program` (program and version); if the versions differ, this row lists them all, comma-separated (`CP2K 2025.2, CP2K 2026.2`).
+2. A line if a periodic CP2K run has no k-point record.
+3. `### 계산마다 다른 설정` (settings that differ), as `value ← runs`; `기록 없음` means not recorded in that output.
+4. `### 출력만으로 알 수 없어 따로 확인할 것` (not in the outputs, check separately): always the structure source and slab/vacuum thickness, convergence tests, BSSE and dipole corrections, frequencies and zero-point energy; when relevant also `고정한 원자` (fixed atoms, added to the first item when no selected run has a fixed-atom record), optimisation criteria, the QE k-point grid, the EXX q-point grid, external forces, magnetisation constraints, spin treatment and the target pressure of cell optimisations.
+5. `### 프로그램이 출력에 적은 참고문헌 DOI` (reference DOIs printed by the program): CP2K prints references for libraries you may not have used, so cite only the ones for methods you used, after checking them.
+6. `주의: rN은(는) 결과로 쓸 수 있는 상태가 아니다.` if a selected run is not usable ("rN is not in a state to be used as a result").
 
-기저·퍼텐셜·U·J는 원소별로 묶는다(종류 이름 `Ow`도 원소 O로 본다). 고른 모든 계산에서 값이 같은 원소는 공통 설정에, 계산마다 값이 다른 원소는 "계산마다 다른 설정"에 나오므로 `basis` 같은 한 항목이 두 표에 나뉘어 나올 수 있다(예: 공통 설정에 `H: DZVP-MOLOPT-SR-GTH`, 다른 설정에 `O DZVP-MOLOPT-SR-GTH ← r1, r3; TZV2P-MOLOPT-GTH ← r2`). CP2K 컷오프는 출력의 하트리 값을 Ry로 바꿔 `cutoff_Ry`, `rel_cutoff_Ry`로 보여 준다. QE k점은 출력의 `n_kpoints(대칭으로 줄인 수)`가 아니라 입력 파일에서 읽은 `k_points(입력)`을 Methods에 쓴다.
-
-QE 예(입력 파일이 출력 옆에 있는 r1·r2와 입력이 없는 r3):
+Basis, pseudopotential, U and J are grouped by element (a kind named `Ow` counts as O). Elements whose value is the same in every selected run go under common settings and elements whose value differs go under settings that differ, so one row such as `basis` can appear in both tables (`H: DZVP-MOLOPT-SR-GTH` in the first, `O DZVP-MOLOPT-SR-GTH ← r1, r3; TZV2P-MOLOPT-GTH ← r2` in the second). CP2K cutoffs are converted from Hartree to Ry (`cutoff_Ry`, `rel_cutoff_Ry`). For QE k-points, write the `k_points(입력)` row (read from the input file) in Methods, not `n_kpoints(대칭으로 줄인 수)` (the symmetry-reduced count in the output). QE example (inputs next to r1 and r2, none for r3):
 
 ```text
 ### 계산마다 다른 설정
@@ -597,193 +604,198 @@ QE 예(입력 파일이 출력 옆에 있는 r1·r2와 입력이 없는 r3):
 | k_points(입력) | 4x4x4 ← r1; 6x6x6, 이동 1 1 1 ← r2; 기록 없음 ← r3 |
 ```
 
-### 6.6 `audit`: 원고 대조
+(`이동` = shift.)
+
+### 6.6 `audit`: check a manuscript
 
 ```text
 audit [-o OUTPUT] [--encoding ENCODING] [--strict] ledger manuscript [manuscript ...]
 ```
 
-| 인자 | 뜻 |
+| Argument | Meaning |
 |---|---|
-| `manuscript` | 원고 파일. 여러 개 줄 수 있다. 폴더는 받지 않는다 |
-| `-o`, `--output` | 판정을 JSON 파일로도 저장 |
-| `--strict` | 고쳐야 할 판정이나 읽지 못한 줄이 있으면 종료 코드 1 |
-| `--encoding` | 원고 인코딩(예: `cp949`). 주지 않으면 BOM, UTF-8, CP949 차례로 짐작한다([10.1절](#101-읽는-파일)) |
+| `manuscript` | manuscript files; several are allowed; folders are not |
+| `-o`, `--output` | also write the verdicts to a JSON file |
+| `--strict` | exit 1 if anything must be fixed or a line could not be read |
+| `--encoding` | manuscript encoding (e.g. `cp949`); without it a BOM, then UTF-8, then CP949 is tried ([§10.1](#101-input-files)) |
 
-장부와 원고를 고치지 않는다. 원고에 적힌 차이값(흡착·상호작용·변형 에너지 등)은 audit 전에 `derive`로 장부에 만들어 둔다. 장부에는 계산의 전체 에너지, 페르미 준위, 갭, 설정과 derive로 만든 값만 있으므로, derive하지 않은 차이값은 모두 "근거 없음"으로 나온다. 4장 예제에서 scan만 하고 paper.md를 audit하면 `값 11개: 근거 없음 9, 문헌값 1, 일치 1`이고, 끝나지 않은 계산에서 나온 −0.221 eV도 "사용 불가 값"이 아니라 "근거 없음"이다. 자세한 규칙은 [10장](#10-원고-대조).
+Build every energy difference the manuscript reports with `derive` before auditing. The ledger holds only run totals, Fermi levels, gaps, settings and the values you derived, so a difference that was never derived comes out as "no evidence" (after `scan` alone, the walkthrough's `paper.md` gives `값 11개: 근거 없음 9, 문헌값 1, 일치 1`, and the value from the unfinished run is "no evidence" instead of "unusable value").
+
+The ledger and the manuscripts are not changed. Details in [§10](#10-manuscript-audit).
 
 ---
 
-## 7. 근거 장부 파일
+## 7. The ledger file
 
-장부는 UTF-8 JSON이다. 사람이 읽을 수 있게 들여쓰기해 저장한다. 먼저 `<장부>.tmp`에 쓴 뒤 이름을 바꾸는 방식(원자적 교체)이라 쓰다가 끊겨도 장부가 깨지지 않는다.
+The ledger is indented UTF-8 JSON. It is written to `<ledger>.tmp` first and then renamed over the ledger (an atomic replace), so an interrupted write cannot corrupt it.
 
-**맨 위 키**
+**Top level**
 
-| 키 | 뜻 |
+| Key | Meaning |
 |---|---|
-| `records` | 계산 목록(ID 순) |
-| `derived` | 차이값 목록 |
-| `next_id` | 다음에 줄 ID 번호 |
-| `updated` | 마지막 scan 시각(로컬 시간) |
-| `dropped` | `drop`으로 뺀 계산(처음 drop할 때 생김) |
+| `records` | runs, sorted by ID |
+| `derived` | derived values |
+| `next_id` | next ID number to assign |
+| `updated` | time of the last scan (local time) |
+| `dropped` | runs removed with `drop` (created on first use) |
 
-**계산(`records`)의 주요 키**
+**Main keys of a run (`records`)**
 
-| 키 | 뜻 |
+| Key | Meaning |
 |---|---|
-| `id` | `r1` 등 |
-| `code`, `version` | `CP2K` 또는 `QE`, 프로그램 버전 |
-| `file`, `run_index`, `start_line` | 출력 파일의 절대 경로, 파일 안 실행 순번(0부터), 실행이 시작하는 줄 |
-| `run_type`, `project` | 실행 종류, CP2K 프로젝트 이름 |
-| `started`, `ended` | 시작 시각 문구, 정상 종료 표시(CP2K는 `PROGRAM ENDED AT` 뒤 시각, QE는 `JOB DONE`이라는 글자. 정상 종료 문구가 없으면 `null`). QE의 `started`는 `starts on` 뒤의 글자(`16Dec2026 at …`)라 CP2K와 형식이 다르다 |
-| `natoms`, `elements`, `ghosts` | 원자 수, 원소별 원자 수(유령 원자 제외), 유령 원자 수 |
-| `energy_Ha`, `energy_eV`, `energy_line` | 마지막 에너지(하트리, eV), 그 줄 번호 |
-| `n_energies`, `n_scf_bad` | 기록된 에너지 개수, SCF가 수렴하지 않은 단계 수 |
-| `optimized` | 구조 최적화가 완료 문구까지 끝났는지 |
-| `fermi_eV`, `fermi_by_spin_eV`, `gaps_eV` | 페르미 준위, 스핀별 페르미 준위(서로 다를 때), 갭(`전체`, `알파`, `베타`) |
-| `settings` | 계산 설정([6.5절](#65-settings-methods에-쓸-설정)의 항목들) |
-| `xyz`, `start_key` | 처음 좌표(원자 3000개 이하일 때), 평행 이동과 상관없는 시작 구조 지문 |
-| `dois` | CP2K 출력에 적힌 참고문헌 DOI |
-| `status`, `reasons`, `notes` | `usable`·`check`·`unusable`, 상태의 이유, 메모(시작 구조가 같다는 메모는 저장하지 않는다. [8.4절](#84-메모)) |
-| `mtime`, `mtime_ns`, `size` | scan할 때 파일의 수정 시각과 크기(바뀐 파일을 알아내는 데 쓴다) |
-| `status_before_missing` | `원본 파일이 없다`·`원본 파일을 열지 못한다`·`장부를 만든 뒤 원본 파일이 바뀌었다` 표시가 있는 동안만 있다. 표시를 붙이기 전 상태(파일이 돌아오면 되돌리고, 다시 scan할 때 이 상태와 비교해 진짜 바뀐 것만 알린다) |
+| `id` | `r1` etc. |
+| `code`, `version` | `CP2K` or `QE`, program version |
+| `file`, `run_index`, `start_line` | absolute path of the output, position of the run in the file (from 0), line where the run starts |
+| `run_type`, `project` | run type, CP2K project name |
+| `started`, `ended` | start time as printed, in each program's format (the text after CP2K `PROGRAM STARTED AT`, e.g. `2026-12-16 10:00:00.000`, or after QE `starts on`, e.g. `16Dec2026 at 10:00:00`); normal-end marker (CP2K: the time after `PROGRAM ENDED AT`; QE: the literal string `JOB DONE`; `null` without a normal-end line) |
+| `natoms`, `elements`, `ghosts` | number of atoms, atoms per element (ghosts excluded), number of ghost atoms |
+| `energy_Ha`, `energy_eV`, `energy_line` | last energy in Hartree and eV, and its line |
+| `n_energies`, `n_scf_bad` | energies printed, steps whose SCF did not converge |
+| `optimized` | whether an optimisation finished with its completion line |
+| `fermi_eV`, `fermi_by_spin_eV`, `gaps_eV` | Fermi level, per-spin Fermi levels (when they differ), gaps (`전체` total, `알파` alpha, `베타` beta) |
+| `settings` | calculation settings (the rows of [§6.5](#65-settings-settings-for-methods)) |
+| `xyz`, `start_key` | first coordinates (up to 3000 atoms), translation-invariant fingerprint of the starting structure |
+| `dois` | reference DOIs printed by CP2K |
+| `status`, `reasons`, `notes` | `usable`, `check` or `unusable`; reasons; notes (the "same starting structure and settings" note of [§8.4](#84-notes) is not stored here) |
+| `mtime`, `mtime_ns`, `size` | modification time and size at scan time (used to detect changed outputs) |
+| `status_before_missing` | only while the run is marked `원본 파일이 없다`, `원본 파일을 열지 못한다` or `장부를 만든 뒤 원본 파일이 바뀌었다` (missing, unreadable, changed): the status before the mark (restored when the file comes back; a rescan compares against it and reports only real changes) |
 
-**차이값(`derived`)의 키**
+**Keys of a derived value (`derived`)**
 
-| 키 | 뜻 |
+| Key | Meaning |
 |---|---|
-| `name`, `kind` | 이름, `--kind` |
+| `name`, `kind` | name, `--kind` |
 | `terms` | `[{"id": "r1", "coef": 1.0}, {"id": "r5", "coef": -2.0}]` |
-| `per` | 나눈 수 |
-| `value_eV` | 값(eV, 나눈 뒤). 구할 수 없으면 `null` |
-| `last_value_eV` | 값을 잃었을 때 지난 값 |
-| `status`, `reasons`, `notes` | 계산과 같다 |
+| `per` | divisor |
+| `value_eV` | value in eV, after division; `null` if it cannot be computed |
+| `last_value_eV` | the previous value, kept when the value is lost |
+| `status`, `reasons`, `notes` | as for runs |
 
-장부를 손으로 고칠 일은 거의 없다. 예외는 차이값을 지울 때다([15장](#15-자주-묻는-질문)). 이 저장소의 `.gitignore`는 `*.json`을 무시하므로 예제 폴더에서 만든 장부는 커밋되지 않는다. 자기 프로젝트에서 장부를 커밋할지는 직접 정한다.
+You rarely need to edit a ledger by hand; the exception is deleting a derived value ([§15](#15-faq)). This repository's `.gitignore` ignores `*.json`, so ledgers made in the examples are not committed; in your own project, decide yourself whether to commit the ledger.
 
 ---
 
-## 8. 계산 상태 판정 규칙
+## 8. Run status rules
 
-### 8.1 세 가지 상태
+### 8.1 The three statuses
 
-| 상태 | 장부 값 | 뜻 |
+| Status (output) | Ledger value | Meaning |
 |---|---|---|
-| 사용 가능 | `usable` | 마지막 에너지의 SCF가 수렴했고, 정상 종료 문구가 있고, 구조 최적화라면 완료 문구가 있으며, 아래 "확인 필요"·"사용 불가" 조건에 하나도 걸리지 않는다 |
-| 확인 필요 | `check` | 자동으로 단정할 수 없다. 출력을 직접 열어 본다 |
-| 사용 불가 | `unusable` | 미수렴, 최적화 미완료, 에너지 없음, 중단 등. 결과로 쓰면 안 된다 |
+| 사용 가능 | `usable` | the SCF of the last energy converged, the program ended normally, an optimisation printed its completion line, and none of the check or unusable conditions below applies |
+| 확인 필요 | `check` | cannot be decided automatically; open the output |
+| 사용 불가 | `unusable` | not converged, optimisation unfinished, no energy, aborted … must not be used as a result |
 
-여러 조건에 걸리면 가장 나쁜 상태가 남는다. 이유는 모두 `이유·메모` 열에 적힌다.
+When several conditions apply, the worst status wins. All reasons appear in the reasons column.
 
 ### 8.2 CP2K
 
-장부 에너지는 마지막 `ENERGY| Total FORCE_EVAL` 줄의 값(하트리)이다. 그 앞의 마지막 SCF 문구로 수렴 여부를 정한다. 안쪽 SCF가 실패해도 바깥 SCF(`outer SCF loop converged`)가 수렴하면 수렴으로 본다.
+The ledger energy is the value of the last `ENERGY| Total FORCE_EVAL` line (Hartree). The last SCF message before it decides convergence; an inner-SCF failure followed by `outer SCF loop converged` counts as converged.
 
-**사용 불가**
+**Unusable**
 
-| 이유(출력에 나오는 문구) | 조건 |
-|---|---|
-| `SCF 미수렴` | 마지막 에너지의 SCF가 수렴하지 않았거나, 그 뒤에 시작한 SCF가 실패함(예: 다음 단계에서 [ABORT]) |
-| `구조 최적화 미완료(단계 한도에 걸려 끝남, 에너지 N개 기록)` | GEO_OPT·CELL_OPT가 단계 한도에 걸림 |
-| `구조 최적화 미완료(완료 문구 없음, 에너지 N개 기록)` | 완료 문구 없이 끝남(중단, 시간 초과 등) |
-| `최종 에너지 줄이 없다(…)` | `ENERGY\|` 줄이 없어 SCF의 `Total energy:`만 있음 |
-| `에너지가 한 번도 출력되지 않았다` | 에너지가 전혀 없음 |
-| `값이 발산했다(숫자 칸이 ***로 넘침, N행)` | 숫자 칸이 `****`로 넘침 |
-| `프로그램이 중단됨([ABORT]: …)` | `[ABORT]` 상자 |
+| Reason (as printed) | English | Condition |
+|---|---|---|
+| `SCF 미수렴` | SCF not converged | the SCF of the last energy, or an SCF started after it (e.g. the next step aborted), did not converge |
+| `구조 최적화 미완료(단계 한도에 걸려 끝남, 에너지 N개 기록)` | optimisation unfinished (step limit, N energies) | GEO_OPT/CELL_OPT hit the step limit |
+| `구조 최적화 미완료(완료 문구 없음, 에너지 N개 기록)` | optimisation unfinished (no completion line) | ended without the completion line (killed, out of time …) |
+| `최종 에너지 줄이 없다(…)` | no final energy line | no `ENERGY\|` line, only the SCF `Total energy:` |
+| `에너지가 한 번도 출력되지 않았다` | no energy was ever printed | |
+| `값이 발산했다(숫자 칸이 ***로 넘침, N행)` | value diverged (field overflowed with ***) | numeric field printed as `****` |
+| `프로그램이 중단됨([ABORT]: …)` | program aborted | an `[ABORT]` box |
 
-**확인 필요**
+**Check**
 
-| 이유 | 조건 |
-|---|---|
-| `마지막 에너지의 SCF 수렴 문구를 찾지 못했다` | 에너지 앞에 SCF 문구가 없음 |
-| `중간 단계 N번에서 SCF 미수렴` | 최적화 도중 SCF가 실패한 단계가 있음 |
-| `정상 종료 문구 없음(실행 중이거나 중간에 끊김)` | `PROGRAM ENDED AT`이 없음 |
-| `<RUN_TYPE> 실행은 자동 판정하지 않는다` | MD, VIBRATIONAL_ANALYSIS 등. BSSE 실행은 `BSSE RESULTS` 블록을 직접 보라고 하고 에너지를 비운다 |
-| `출력에 조성·범함수·컷오프이(가) 없다(PRINT_LEVEL LOW 등). 입력에서 확인` | 출력에 그 정보가 없음(빠진 것만 적는다) |
-| `좌표의 원자 수(a)와 전체 원자 수(b)가 다르다` | 좌표 블록과 원자 수가 다름 |
-| `읽지 못한 줄이 있다(…행). 그 줄을 직접 확인` | 숫자를 읽지 못한 줄 |
+| Reason | English | Condition |
+|---|---|---|
+| `마지막 에너지의 SCF 수렴 문구를 찾지 못했다` | no SCF message for the last energy | |
+| `중간 단계 N번에서 SCF 미수렴` | SCF failed at N intermediate steps | |
+| `정상 종료 문구 없음(실행 중이거나 중간에 끊김)` | no normal-end line (still running or cut off) | no `PROGRAM ENDED AT` |
+| `<RUN_TYPE> 실행은 자동 판정하지 않는다` | run type not judged automatically | MD, VIBRATIONAL_ANALYSIS …; BSSE runs are sent to the `BSSE RESULTS` block and get no energy |
+| `출력에 조성·범함수·컷오프이(가) 없다(PRINT_LEVEL LOW 등). 입력에서 확인` | composition/functional/cutoff missing from the output | lists only what is missing |
+| `좌표의 원자 수(a)와 전체 원자 수(b)가 다르다` | coordinate count differs from the atom count | |
+| `읽지 못한 줄이 있다(…행). 그 줄을 직접 확인` | unreadable lines | |
 
-자동 판정하는 실행 종류는 GEO_OPT, CELL_OPT, ENERGY, ENERGY_FORCE, WFN_OPT와 실행 종류가 출력에 없는 경우뿐이다. 그 밖의 실행 종류(MD, VIBRATIONAL_ANALYSIS, BSSE, DEBUG, LINEAR_RESPONSE 등)는 잘 끝났어도 모두 "확인 필요"다.
+Only GEO_OPT, CELL_OPT, ENERGY, ENERGY_FORCE, WFN_OPT and runs whose type is not printed are judged automatically; every other run type (MD, VIBRATIONAL_ANALYSIS, BSSE, DEBUG, LINEAR_RESPONSE …) is "check".
 
-**CP2K에서 읽는 것**: 버전, 프로젝트 이름, 실행 종류, 범함수(`FUNCTIONAL|`), 분산 보정(DFT-D2, DFT-D3(BJ/zero), rVV10 등), 컷오프(하트리 → Ry), 상대 컷오프, 방법(GPW 등), 종류별 기저·퍼텐셜·U(eff), 셀, 주기성, 푸아송 풀이, 스핀(RKS/UKS), 다중도, 전하, DFT+U 방식, k점 격자, 전자 온도, EPS_SCF, SCF 풀이 방식, 최적화 방법과 기준, HFX 비율, SCCS 용매 유전율, 주기 전기장, 처음 좌표, 유령 원자(Z(eff) 0, BSSE), MO 준위로 구한 갭과 페르미 준위, 경고 수, 참고문헌 DOI. 고정 원자 수는 GEO_OPT·CELL_OPT·MD 실행에서 출력 옆 입력 파일의 `&FIXED_ATOMS`를 센다.
+**Read from CP2K**: version, project, run type, functional (`FUNCTIONAL|`), dispersion (DFT-D2, DFT-D3 (BJ/zero), rVV10 …), cutoff (Hartree → Ry), relative cutoff, method (GPW …), basis, potential and U(eff) per kind, cell, periodicity, Poisson solver, spin (RKS/UKS), multiplicity, charge, DFT+U method, k-point grid, electronic temperature, EPS_SCF, SCF solver, optimiser and its criteria, HFX fraction, SCCS permittivity, periodic electric field, first coordinates, ghost atoms (Z(eff) 0, BSSE), gaps and Fermi levels from the MO levels, number of warnings, reference DOIs. Fixed atoms are counted from `&FIXED_ATOMS` in the input next to GEO_OPT, CELL_OPT and MD outputs.
 
 ### 8.3 Quantum ESPRESSO (pw.x)
 
-장부 에너지는 마지막 `!` 줄(하이브리드는 `!!` 줄)의 값을 Ry에서 하트리로 바꾼 것이다. `Total+Makov-Payne energy`는 장부 에너지로 쓰지 않고 메모로 알린다.
+The ledger energy is the last `!` line (`!!` for hybrids), converted from Ry to Hartree. `Total+Makov-Payne energy` is not used as the energy; a note points to it.
 
-**사용 불가**
+**Unusable**
 
-| 이유 | 조건 |
+| Reason | English | Condition |
+|---|---|---|
+| `SCF 미수렴` | SCF not converged | `convergence NOT achieved` after the last energy |
+| `수렴 문구가 있지만 scf 정확도가 conv_thr보다 크다(scf_must_converge=.false.): …` | converged message but accuracy above conv_thr | last `estimated scf accuracy` more than twice conv_thr (not for hybrids) |
+| `SCF 발산(…NaN 등, N행)` | SCF diverged | NaN, Infinity, `****` |
+| `구조 최적화 미완료(최적화 알고리즘 실패 / 단계 한도에 걸려 끝남 / 완료 문구 없음, 에너지 N개 기록)` | optimisation unfinished (algorithm failed / step limit / no completion line) | relax or vc-relax without `bfgs converged`, `Damped Dynamics: convergence achieved`, `FIRE: convergence achieved` … |
+| `하이브리드(EXX) 계산인데 마지막 에너지가 EXX 자기일관 전의 값이다(!! 줄 없음)` | hybrid run whose last energy is before EXX self-consistency | last line is `!`, not `!!` |
+| `EXX 반복이 수렴 전에 멈췄다(…)` | EXX loop stopped before converging | `Calculation (EXX) stopped` |
+| `최종 에너지 줄이 없다(…)`, `에너지가 한 번도 출력되지 않았다` | no final energy / no energy at all | no `!` line |
+
+**Check**
+
+| Reason | English | Condition |
+|---|---|---|
+| `정상 종료 문구 없음(…)` | no normal-end line | no `JOB DONE.` |
+| `마지막 에너지의 SCF 수렴 문구를 찾지 못했다` | no convergence message after the last energy | |
+| `중간 단계 N번에서 SCF 미수렴` | SCF failed at intermediate steps | |
+| `MD 실행은 자동 판정하지 않는다`, `VC-MD 실행은 …` | MD / VC-MD not judged | md, vc-md |
+| `nscf·bands 계산이라 전체 에너지가 없다. …` | nscf/bands has no total energy; check it matches the preceding scf | nscf, bands |
+| `출력에 조성·범함수·컷오프이(가) 없다(…)` | information missing from the output | |
+| `좌표의 원자 수(N)와 전체 원자 수(M)가 다르다`, `읽지 못한 줄이 있다(…)` | coordinate count differs; unreadable lines | |
+
+**Read from QE**: version; run type (scf, relax, vc-relax, md, vc-md, nscf; a restarted relax is recognised from BFGS/FIRE lines); `ecutwfc`, `ecutrho`, `conv_thr`; functional and `xc_id` (compared by number); EXX fraction, `ecutfock` and q-point mesh; smearing (type and width, tetrahedra, fixed occupations); number of electrons and total charge (sum of valences − electrons); cell lengths (Å); atoms and elements (element taken from the pseudopotential); pseudopotential files; Hubbard U and J (old and new formats, J0, B/E2/E3, Dudarev/Liechtenstein, projector); fixed atoms (flags in the output's `ATOMIC_POSITIONS`); spin treatment (unpolarised, collinear, noncollinear, spin–orbit); starting magnetisation; magnetisation constraints; external magnetic field; dispersion (DFT-D2, DFT-D3, XDM, MBD, TS-vdW); Berry-phase field; sawtooth and dipole correction; 2D Coulomb cutoff, Martyna–Tuckerman, ESM; gate; GC-SCF; FCP; Makov–Payne; external forces (ATOMIC_FORCES); vc-relax target pressure (computed from the enthalpy); highest occupied and lowest unoccupied levels; Fermi energy.
+
+**QE input files**: pw.x outputs give only the symmetry-reduced k-points (their number, and the list when there are fewer than 100), not the input grid, so `K_POINTS` and `ATOMIC_FORCES` are read from the input next to the output: the name after `Reading input from`, then `<output stem>.in`, then `<output stem>.pwi`. An input is used only if its atom count and `ecutwfc` match the output and it is not more than 1 s newer than the output.
+
+**Not read**: the V values of DFT+U+V and orbital-resolved U (only their presence, which makes comparisons "check"), final magnetic moments, Environ solvation, sawtooth position (`emaxpos`, `eopreg`).
+
+### 8.4 Notes
+
+Notes inform without changing the status.
+
+| Note | English |
 |---|---|
-| `SCF 미수렴` | 마지막 에너지 뒤에 `convergence NOT achieved` |
-| `수렴 문구가 있지만 scf 정확도가 conv_thr보다 크다(scf_must_converge=.false.): …` | 수렴 문구가 있어도 마지막 `estimated scf accuracy`가 conv_thr의 2배보다 큼(하이브리드 제외) |
-| `SCF 발산(에너지나 scf 정확도가 숫자가 아니다: NaN 등, N행)` | NaN, Infinity, `****` |
-| `구조 최적화 미완료(최적화 알고리즘 실패 / 단계 한도에 걸려 끝남 / 완료 문구 없음, 에너지 N개 기록)` | relax·vc-relax에 `bfgs converged`, `Damped Dynamics: convergence achieved`, `FIRE: convergence achieved` 같은 완료 문구가 없음 |
-| `하이브리드(EXX) 계산인데 마지막 에너지가 EXX 자기일관 전의 값이다(!! 줄 없음)` | 하이브리드인데 마지막이 `!` 줄 |
-| `EXX 반복이 수렴 전에 멈췄다(…)` | `Calculation (EXX) stopped` |
-| `최종 에너지 줄이 없다(…)`, `에너지가 한 번도 출력되지 않았다` | `!` 줄이 없음 |
+| `rN와(과) 시작 구조·설정이 같음: 독립된 계산이 아닐 수 있음` | same starting coordinates (translation ignored), run type and settings (except optimiser settings) as rN: may not be an independent run. Several are listed as `r5, r6, r11와(과) …`; more than five are shortened to `r5, r6, r7, r8, r9 외 12개와(과) …` ("r5, …, r9 and 12 more") |
+| `한 파일에 실행 N개가 이어져 있음(k번째, L행부터)` | N runs in one file (k-th, from line L) |
+| `출력 안의 프로젝트 이름(…)이 파일·폴더 이름과 다름: 어떤 계산인지 확인` | project name differs from the file/folder name: check which calculation this is |
+| `유령 원자 N개는 조성에서 뺐다` | N ghost atoms left out of the composition |
+| `프로그램 경고 N개` | N program warnings |
+| `입력 파일 …이(가) 출력보다 나중에 바뀌었다: …` | (CP2K) input changed after the output: its fixed-atom count is not used |
+| `입력 …이(가) 출력보다 나중에 바뀌어 입력의 K_POINTS·ATOMIC_FORCES를 읽지 않았다` | (QE) input changed after the output: its K_POINTS and ATOMIC_FORCES were not read |
+| `장부 에너지는 Makov-Payne 보정 전 '!' 값이다. …` | the ledger energy is the uncorrected `!` value |
+| `목표 압력 X kbar(엔탈피에서 구함). 장부 에너지는 E이고 엔탈피 H = E + PV가 아니다` | target pressure X kbar; the ledger holds E, not H = E + PV |
+| `'!' 에너지에 외력(ATOMIC_FORCES)이 한 일이 들어 있다(External forces energy … Ry, N행)` | (QE) the `!` energy, and so the ledger energy, includes the work done by the external forces (ATOMIC_FORCES) |
+| `… 구속(…). QE는 구속 에너지(… Ry)를 '!' 에너지에 더하지 않는다. 구속한 상태의 에너지다` | (QE) magnetisation constraint: QE does not add the constraint energy to `!`; the ledger energy is that of the constrained state (the `(… Ry)` part appears only when the output prints the constraint energy) |
+| `FCP·GC-SCF는 계산 중 전자 수가 바뀐다. 전하는 비교하지 않는다` | (QE) FCP/GC-SCF change the number of electrons during the run; charge is not compared |
+| `원자 종류별 합과 전체 원자 수가 다름` | the per-kind atom counts do not add up to the total number of atoms |
+| `k점 갭은 모든 k점 고유값의 (최저 빈 준위 − 최고 찬 준위)` | (CP2K) the k-point gap is (lowest empty level − highest filled level) over the eigenvalues of all k-points |
+| `전체 갭은 두 스핀을 합친 (최저 빈 준위 − 최고 찬 준위)` | (CP2K) the total gap is (lowest empty level − highest filled level) over both spins together |
 
-**확인 필요**
+The "same starting structure and settings" note (first row) is the only one not stored in the ledger's `notes`: `scan` and `show` work it out each time they print the table. With several such runs it lists them all (`r5, r11, r12와(과) …`).
 
-| 이유 | 조건 |
-|---|---|
-| `정상 종료 문구 없음(실행 중이거나 중간에 끊김)` | `JOB DONE.`이 없음 |
-| `마지막 에너지의 SCF 수렴 문구를 찾지 못했다` | 마지막 에너지 뒤에 수렴 문구가 없음 |
-| `중간 단계 N번에서 SCF 미수렴` | 중간 단계의 SCF 실패 |
-| `MD 실행은 자동 판정하지 않는다`, `VC-MD 실행은 …` | md, vc-md |
-| `nscf·bands 계산이라 전체 에너지가 없다. 준위·갭은 앞선 scf와 같은 설정인지 확인` | nscf, bands |
-| `출력에 조성·범함수·컷오프이(가) 없다(…)` | 그 정보가 없음 |
-| `좌표의 원자 수(N)와 전체 원자 수(M)가 다르다`, `읽지 못한 줄이 있다(…)` | 좌표 수가 다름, 숫자를 읽지 못한 줄 |
+### 8.5 Outputs changed after scanning
 
-**QE에서 읽는 것**: 버전, 실행 종류(scf, relax, vc-relax, md, vc-md, nscf. 재시작한 relax도 BFGS·FIRE 문구로 알아본다), `ecutwfc`, `ecutrho`, `conv_thr`, 범함수와 `xc_id`(번호로 비교), EXX 비율·`ecutfock`·q점 격자, 스미어링(종류와 폭, 사면체법, 고정 점유), 전자 수와 전체 전하(원자가 합 − 전자 수), 셀 길이(Å), 원자와 원소(퍼텐셜 파일로 원소를 정함), 퍼텐셜 파일, Hubbard U·J(옛 형식과 새 형식, J0, B·E2·E3, Dudarev/Liechtenstein, 투영자), 고정 원자(출력의 `ATOMIC_POSITIONS` 플래그), 스핀 처리(비편극, 공선, 비공선, 스핀-궤도), 시작 자화, 자화 구속, 외부 자기장, 분산 보정(DFT-D2, DFT-D3, XDM, MBD, TS-vdW), Berry 위상 전기장, 톱니 퍼텐셜·쌍극자 보정, 2D 쿨롱 절단·Martyna-Tuckerman·ESM, 게이트, GC-SCF, FCP, Makov-Payne, 외력(ATOMIC_FORCES), vc-relax 목표 압력(엔탈피에서 계산), 최고 점유·최저 비점유 준위, 페르미 준위.
-
-**QE 입력 파일**: QE 출력에는 대칭으로 줄인 k점(그 수와, 100개 미만이면 목록)만 있고 입력의 k점 격자는 없어서, 출력 옆의 입력 파일에서 `K_POINTS`와 `ATOMIC_FORCES`를 읽는다. 찾는 순서는 출력의 `Reading input from` 이름 → `<출력 이름>.in` → `<출력 이름>.pwi`이고, 원자 수와 `ecutwfc`가 출력과 같고 출력보다 1초 넘게 새 파일이 아닐 때만 쓴다.
-
-**읽지 않는 것**: DFT+U+V의 V 값과 오비탈별 U(있다는 사실만 알아서 비교할 때 "확인 필요"), 마지막 자기 모멘트, Environ 용매, 톱니 퍼텐셜의 위치(`emaxpos`, `eopreg`).
-
-### 8.4 메모
-
-메모는 상태를 바꾸지 않고 알리기만 한다.
-
-| 메모 | 뜻 |
-|---|---|
-| `rN와(과) 시작 구조·설정이 같음: 독립된 계산이 아닐 수 있음` | 시작 좌표(평행 이동 무시), 실행 종류, 설정(최적화 방법·기준 제외)이 같은 계산이 장부에 있음. 여럿이면 `r5, r6, r11와(과) …`처럼 적고, 다섯 개가 넘으면 `r5, r6, r7, r8, r9 외 12개와(과) …`처럼 줄인다 |
-| `한 파일에 실행 N개가 이어져 있음(k번째, L행부터)` | 한 파일에 실행이 여럿 |
-| `출력 안의 프로젝트 이름(…)이 파일·폴더 이름과 다름: 어떤 계산인지 확인` | 파일을 잘못 복사했을 수 있음 |
-| `유령 원자 N개는 조성에서 뺐다` | counterpoise 계산 |
-| `프로그램 경고 N개` | CP2K 경고 수 |
-| `입력 파일 …이(가) 출력보다 나중에 바뀌었다: 고정 원자 수를 이 실행의 값으로 쓰지 않는다` | 입력이 출력 뒤에 고쳐짐 |
-| `장부 에너지는 Makov-Payne 보정 전 '!' 값이다. …` | QE Makov-Payne |
-| `목표 압력 X kbar(엔탈피에서 구함). 장부 에너지는 E이고 엔탈피 H = E + PV가 아니다` | QE vc-relax 압력 |
-| `'!' 에너지에 외력(ATOMIC_FORCES)이 한 일이 들어 있다(External forces energy … Ry, N행)` | QE 외력: 장부 에너지에 외력이 한 일이 들어 있다 |
-| `<자화 구속>. QE는 구속 에너지(… Ry)를 '!' 에너지에 더하지 않는다. 구속한 상태의 에너지다` | QE 자화 구속: 장부 에너지는 구속한 상태의 에너지다(`(… Ry)`는 출력에 구속 에너지가 있을 때만 붙는다) |
-| `입력 …이(가) 출력보다 나중에 바뀌어 입력의 K_POINTS·ATOMIC_FORCES를 읽지 않았다` | QE 입력이 출력 뒤에 고쳐짐 |
-| `FCP·GC-SCF는 계산 중 전자 수가 바뀐다. 전하는 비교하지 않는다` | QE FCP·GC-SCF |
-| `원자 종류별 합과 전체 원자 수가 다름` | 종류별 원자 수의 합이 전체 원자 수와 다름 |
-| `k점 갭은 모든 k점 고유값의 (최저 빈 준위 − 최고 찬 준위)`, `전체 갭은 두 스핀을 합친 (최저 빈 준위 − 최고 찬 준위)` | CP2K 갭을 구한 방법 |
-
-`rN와(과) 시작 구조·설정이 같음` 메모만은 장부 JSON의 `notes`에 저장되지 않고 `scan`·`show` 표에서 그때그때 계산해 보여 준다.
-
-### 8.5 장부를 만든 뒤 바뀐 파일
-
-장부를 읽는 모든 명령(`show`, `derive`, `drop`, `settings`, `audit`)은 출력 파일의 수정 시각과 크기를 scan 때와 비교한다. 바뀌었으면 표준 오류에 이렇게 알리고, 그 계산을 "확인 필요"로 낮추고(사용 불가이던 계산은 그대로 사용 불가) 차이값을 다시 판정한다.
+Every command that loads the ledger (`show`, `derive`, `drop`, `settings`, `audit`) compares each output's modification time and size with those at scan time. If they changed, it warns on standard error, treats the run as "check" (an unusable run stays unusable) and re-evaluates derived values:
 
 ```text
 주의: r4: 장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행(frag_b.out)
 ```
 
-`scan`을 다시 하면 풀린다. 내용 해시가 아니라 시각과 크기를 보므로, 크기가 같은 수정을 하고 수정 시각까지 되돌리면 알아채지 못한다(다시 scan하면 처음부터 읽으므로 그때는 반영된다).
+("Warning: r4: the output changed after the ledger was built. Run scan again.") Scanning again clears it. Time and size are compared, not a content hash, so a same-size edit with the time restored is not noticed until the next scan, which always rereads.
 
-**지우거나 옮긴 출력.** 장부를 읽는 명령(`show`, `derive`, `drop`, `settings`, `audit`)은 출력 파일이 없어졌는지도 본다. 없어진 계산에는 `원본 파일이 없다`가 붙고, 사용 가능이던 계산과 그 계산으로 만든 차이값은 "확인 필요"가 된다(사용 불가이던 것은 그대로 사용 불가다). 경고는 표준 오류로 나온다.
+**Deleted or moved outputs.** The same commands also check that each output still exists. A missing one gets `원본 파일이 없다` ("source file missing"); a usable run, and the derived values built on it, become "check" (unusable ones stay unusable). The warning goes to standard error:
 
 ```text
 주의: r3: 원본 파일이 없다(…/runs/frag_a.out)
 ```
 
-`derive`·`drop`처럼 장부를 저장하는 명령을 거치면 이 표시가 장부에도 남는다. 파일이 돌아오면(잠시 빠졌던 디스크 등) 다음 명령이 표시를 거두고 원래 상태로 되돌린다(`주의: r3: 원본 파일이 다시 있다(…)`). 그 사이 파일이 바뀌었으면 `장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행`으로 바꾼다. 원래 상태를 적어 두지 않은 옛 버전의 장부면 `원본 파일이 다시 있다. scan 을 다시 실행`으로 바꾸니 다시 scan한다. 권한 때문에 열지 못하는 파일은 `원본 파일을 열지 못한다`로 같은 방식을 따른다. `scan`은 인자로 준 경로와 상관없이 장부의 모든 계산을 확인한다.
+After a command that saves the ledger (`derive`, `drop`) the mark is stored in the ledger too. When the file comes back (a disk that was briefly unmounted, say), the next command removes the mark and restores the earlier status (`주의: r3: 원본 파일이 다시 있다(…)`, "source file is back"). If the file changed meanwhile, the mark becomes `장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행` instead. A ledger written by an older version did not keep the earlier status; there the mark becomes `원본 파일이 다시 있다. scan 을 다시 실행` ("source file is back; run scan again"), so scan the folder again. A file that cannot be opened for lack of permission follows the same scheme with `원본 파일을 열지 못한다`. `scan` checks every run in the ledger for a missing output, whatever paths it was given.
 
-계산은 출력 파일의 절대 경로와 파일 안 실행 순번으로 알아본다. 폴더를 옮기거나 이름을 바꾼 뒤(클러스터에서 노트북으로 옮긴 경우 등) 새 위치를 scan하면, 옛 파일이 없어졌고 새 파일과 내용이 같을 때 옛 ID를 이어받는다. 옛 경로에 실행이 하나도 없는 파일(빈 파일, 오류만 남은 로그 등)이 남아 있어도 없어진 것으로 본다. 내용이 같다는 것은 파일 크기와, 실행마다 시작 시각·에너지·시작 구조가 모두 같다는 뜻이다. 같은 내용의 후보가 여럿이면 파일 이름이 같은 것, 자리를 내준 옛 내용(아래), 끝에서부터 경로가 더 많이 같은 것(`set1/water.out`과 `set1/water.out`), 같은 scan에서 다른 파일들이 옮겨 간 폴더 짝(`proj` → `proj_laptop`)과 맞는 것 차례로 고른다. 그래도 가릴 수 없으면 잇지 않는다. 거꾸로 한 옛 파일을 여러 파일이 다투면 같은 차례로 고르고, 그다음 수정 시각이 기록과 같은 파일(옮긴 원본)을 고른다.
+Runs are identified by the absolute path of their output and their position in the file. When a folder is moved or renamed (for example outputs copied from a cluster to a laptop and scanned there with the same ledger), scanning the new place lets a run keep its old ID if the old file is gone and the new file has the same content: the same file size and, for every run, the same start time, energy and starting structure. A file with no runs left at the old path (an empty file, or a log holding only an error) counts as gone. If several candidates have that content, they are told apart in this order: the same file name, displaced content (below), more matching path components from the end (`set1/water.out` and `set1/water.out`), and the same folder pair as the other files moved in the same scan (`proj` → `proj_laptop`). If that still leaves a tie, no link is made. Conversely, when several files compete for one old file, the same order applies, then the file whose modification time matches the record (the moved original).
 
 ```text
 지난 검사 뒤 바뀐 계산:
@@ -791,13 +803,13 @@ audit [-o OUTPUT] [--encoding ENCODING] [--strict] ledger manuscript [manuscript
 …
 ```
 
-차이값은 같은 ID를 쓰므로 "사용 가능"인 채로 남는다. `drop`으로 뺀 계산도 뺀 채로 새 경로를 따라간다.
+("r1: treated as a moved output; the ID is kept (old path → new path).") Derived values use the same IDs and stay "usable". Runs removed with `drop` stay removed and follow the new path.
 
-옛 폴더를 지우고 장부에 있던 다른 폴더를 그 이름으로 옮긴 경우(`rm -rf runs && mv runs_v2 runs`)도 같다. 그 경로의 새 내용이 제 기록과 다르고 없어진 파일과 꼭 같으면, 옮겨 온 계산이 제 ID를 이어받고 그 경로에 있던 옛 계산은 장부에서 빠진다(`r1: x.out에 다른 계산(옛 …/runs_v2/x.out의 출력)이 들어와 이 실행은 장부에서 빠진다`). 그 계산을 쓰던 차이값은 "사용 불가"가 된다. 같은 자리에서 다시 돌린 계산이 출력을 덮어쓴 경우는 이 조건에 맞지 않으므로 전처럼 ID를 유지한다. 거꾸로 그 경로의 새 내용과 꼭 같은 없어진 파일이 여럿이라 위 차례로 가릴 수 없어도 그중 하나와 잇는다. 다시 돌린 계산이 다른 파일과 크기·시작 시각·에너지·시작 구조까지 같을 수는 없기 때문이다. 이때는 수정 시각이 기록과 같은 파일, 그다음 경로 이름 차례로 앞선 파일을 고른다(내용이 같으니 값은 같다). 한 옛 파일을 새 파일과 이런 경로가 다투면 이 경로가 먼저다. 이런 경로가 아직 고를 수 있는 후보는 새 파일이 가져가지 못한다. 이런 경로끼리 다투면 수정 시각이 기록과 같은 파일(옮긴 원본), 그다음 경로 이름 차례로 앞선 경로가 잇고, 진 경로는 사본으로 보고 새 ID를 받는다. 두 폴더에 내용이 같은 파일이 있었으면 그 경로의 옛 ID가 남고 옮겨 온 쪽 ID에는 `원본 파일이 없다`가 붙으니, 그 ID를 쓰던 차이값은 남은 ID로 다시 `derive`한다.
+The same holds when an old folder is deleted and another folder already in the ledger is renamed to its name (`rm -rf runs && mv runs_v2 runs`). If the new content at that path differs from its own record and exactly matches an output that is gone, the moved run keeps its ID and the run that was at that path leaves the ledger (`r1: x.out에 다른 계산(옛 …/runs_v2/x.out의 출력)이 들어와 이 실행은 장부에서 빠진다`, "r1: x.out now holds another calculation (the output formerly at …/runs_v2/x.out); this run leaves the ledger"). Derived values that used it become "unusable". A run repeated in place that overwrites its output does not meet this condition and keeps its ID as before. Conversely, if several vanished files match the new content at that path and the order above cannot tell them apart, one of them is still linked: a rerun cannot match another file in size, start time, energy and starting structure. The file whose modification time matches the record is chosen, then the first path in sorted order (the content is the same, so the values are the same). When such a path and a new file compete for one old file, the path wins, and a new file cannot take any candidate such a path can still choose. When two such paths compete, the one whose modification time matches the record (the moved original) wins, then the first in sorted order; the other is treated as a copy and gets a new ID. If both folders held a file with the same content, the old ID at that path stays and the moved one is marked `원본 파일이 없다`; derive the values that used it again with the remaining ID.
 
-두 출력의 이름을 맞바꾸거나 여럿을 돌려 바꾼 경우도 알아챈다. 각 경로의 새 내용이 다른 경로의 옛 기록과 꼭 같으면 ID가 내용을 따라간다(`r3: 출력을 옮긴 것으로 보고 ID를 그대로 둔다(…/frag_a.out → …/frag_b.out)`). 다시 돌린 계산은 다른 파일의 옛 기록과 꼭 같을 수 없기 때문이다. 장부 경로의 새 내용이 다른 옛 출력의 내용 뒤에 실행이 더 붙은 것이면(맞바꾸거나 비켜 둔 뒤 한쪽을 이어 돌렸거나, 다른 출력을 복사해 덮어쓴 뒤 이어 돌린 경우), 그 파일은 다른 계산을 가져와 이어 돈 것이라 새 ID를 받고(`r4, r5: b.out에 옛 …/a.out의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다`) 그 경로의 옛 ID는 꼭 같은 내용이 간 경로로 옮겨 가며, 그런 파일이 없으면 장부에서 빠진다. 다시 돌린 계산의 앞 실행이 다른 출력과 시작 시각·에너지·시작 구조까지 같을 수는 없기 때문이다. 제 옛 내용 뒤에 실행이 붙은 파일은 같은 자리에서 이어 돈 것이라 전처럼 ID를 지키고 새 실행만 새 ID를 받는다. 지난 scan 때 돌던 마지막 실행(끝 문구가 없던 실행)이 같은 자리에서 끝난 경우도 같다. 그 사이 중간 에너지나 아직 찍히지 않았던 시작 구조가 바뀌어도 시작 시각이 같고 이미 찍혔던 설정(컷오프 등)이 같으면 같은 실행으로 본다. 같은 초에 시작한 다른 설정의 계산을 복사해 덮어쓴 것은 사본이다. 시작 시각과 설정이 같은 계산의 끝난 사본을 덮어쓴 것은 가리지 못해 그 계산이 끝난 것으로 본다. 앞 실행은 제 옛 내용과 같고 뒤 실행만 바뀐 파일(첫 실행은 두고 다음 실행만 다시 돌린 경우)과, 뒤 실행을 잘라 내 제 옛 내용의 앞부분만 남은 파일도 같은 자리에서 고친 것으로 보고 남은 실행의 ID를 지킨다(잘라 낸 실행은 `파일에서 이 실행이 사라졌다`). 다만 잘라 낸 파일의 남은 내용과 꼭 같은 다른 출력(앞 실행의 백업 등)이 없어졌거나 비었거나 다른 옛 기록과 꼭 같게 바뀌었으면, 또는 그 파일의 옛 내용 전체와 꼭 같은 출력이 다른 곳에 생겼으면, 옮기거나 맞바꾼 것일 수 있으므로 그렇게 보지 않고 아래처럼 내용을 따라 잇는다. 다만 이어 돈 듯한 파일의 내용이 없어진 다른 출력과 꼭 같으면(이 파일의 사본을 이어 돌린 것을 그 자리로 옮겨 온 경우) 그 출력의 ID를 잇고, 이 경로의 옛 ID는 꼭 같은 파일(비켜 둔 옛 폴더 등)을 따라간다. 그런 경로가 정해질 때까지, 그 옛 내용과 꼭 같은 다른 파일은 없어진 다른 후보를 고르지 않고 기다린다(그 경로가 이을 수 있는 후보가 더는 없으면 기다리지 않는다).
+Swapped or rotated outputs are recognised too: when the new content of each path exactly matches another path's old record, the IDs follow the content (`r3: 출력을 옮긴 것으로 보고 ID를 그대로 둔다(…/frag_a.out → …/frag_b.out)`), because a rerun cannot match another file's old record exactly. If the new content of a ledger path is another output's old content followed by more runs (one side of a swap or set-aside was restarted, or another output was copied over it and then continued), that file brought in another calculation and continued it, so it gets new IDs (`r4, r5: b.out에 옛 …/a.out의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다`, "b.out now holds the output formerly at …/a.out with more runs appended; new IDs are given"). The old ID of that path moves to the path that now holds exactly its content, or leaves the ledger if there is none: the leading runs of a rerun cannot match another output in start time, energy and starting structure. A file that gained runs after its own old content was continued in place, so it keeps its IDs as before and only the new runs get new IDs; so does a file whose last run was still running at the previous scan (no end line) and has finished in place, even if its interim energy or a starting structure not yet printed changed meanwhile, as long as the start time and the settings already printed (cutoff and so on) are the same. A calculation with other settings that started in the same second and was copied over it is a copy. A finished copy of a calculation with the same start time and settings copied over it cannot be told apart and counts as that calculation finishing. A file whose leading runs still match its own old content and whose later runs changed (the first run kept, the next one redone), and a file cut back to the leading runs of its own old content, were edited in place and keep the IDs of the remaining runs (the runs cut off are reported as `파일에서 이 실행이 사라졌다`). But if another output that holds exactly the remaining content of a cut-back file (a backup of the first legs, say) is gone, emptied, or now holds exactly another old record, or if another output now holds exactly the whole old content of the file, the outputs may have been moved or swapped, so the file is not read this way and the IDs follow the content as below. If the content of such a continued-looking file exactly matches an output that is gone (a restarted copy of this file moved into its place), it takes that output's IDs, and this path's old ID follows an exact copy (a set-aside old folder, say). Until such a path is decided, another file that exactly matches its old content waits instead of taking a vanished candidate (it stops waiting once that path has no candidate left that it could take).
 
-같은 까닭으로, 장부의 출력을 다른 출력의 사본으로 덮어쓴 경우(`cp frag_a.out water_opt.out`, `frag_a.out`은 그대로)도 다시 돌린 계산으로 보지 않는다. 덮어쓴 내용은 사본이라 새 ID를 받고, 그 경로의 옛 계산은 꼭 같은 파일이 다른 곳에 없으면 장부에서 빠진다. 그 계산을 쓰던 차이값은 "사용 불가"가 된다. 덮어쓴 뒤 그 자리에서 이어 돌렸어도 같다(위의 `…의 출력 뒤에 실행이 더 붙은 것` 알림). 장부가 본 적 없는 내용을 복사해 덮어쓴 경우(다른 출력을 다시 돌린 뒤, 또는 지난 scan 때 돌던 출력이 끝난 뒤 그 새 출력을 복사)만은 다시 돌린 계산과 가리지 못해 ID를 지킨다.
+For the same reason, an output in the ledger overwritten with a copy of another output (`cp frag_a.out water_opt.out`, with `frag_a.out` unchanged) is not taken for a rerun either. The overwritten content is a copy and gets a new ID, and the run that was at that path leaves the ledger unless an exact copy of it is found elsewhere. Derived values that used it become "unusable". The same holds if the copy was continued in place afterwards (the "with more runs appended" message above). Only content the ledger never saw (another output rerun, or an output that was still running at the last scan and has finished, then its new output copied over) cannot be told from a rerun, and keeps the ID.
 
 ```text
 지난 검사 뒤 바뀐 계산:
@@ -806,25 +818,25 @@ audit [-o OUTPUT] [--encoding ENCODING] [--strict] ledger manuscript [manuscript
 - E: 사용 가능 -0.004066 eV → 사용 불가 값 없음
 ```
 
-덮어쓰기 전에 옛 출력을 다른 이름으로 옮겨 두었으면(`mv water_opt.out water_opt_old.out`) 함께 scan할 때 그 파일이 옛 ID를 이어받는다.
+("r5: water_opt.out now holds another calculation (the same output as …/frag_a.out in the ledger); this run leaves the ledger", "r7: water_opt.out now holds the same output as …/frag_a.out in the ledger; a new ID is given".) If the old output was renamed first (`mv water_opt.out water_opt_old.out`), scanning it along with the folder lets it keep the old ID.
 
-옛 폴더를 지우지 않고 비켜 둔 경우(`mv runs runs_old && mv runs_v2 runs`)에는 자리를 내준 옛 내용도 따라간다. `runs_old`를 함께 scan하면, 그 파일들이 옛 기록과 꼭 같을 때 `runs`에 있던 ID를 이어받는다. 그래서 어느 쪽 계산도 장부에서 빠지지 않고 차이값도 그대로 남는다. 같은 내용의 사본을 지운 경우처럼 없어진 파일과 비켜 둔 옛 내용이 둘 다 후보이면, 없어진 파일의 경로가 더 많이 같더라도 비켜 둔 쪽과 잇는다. 비켜 둔 옛 내용과 꼭 같은 파일이 여럿이면(옛 폴더의 사본도 함께 scan한 경우 등) 위 차례로 가리고, 그래도 가릴 수 없으면 수정 시각이 기록과 같은 파일(옮긴 원본), 그다음 경로 이름 차례로 앞선 파일과 잇는다. 잇지 않으면 그 ID가 장부에서 빠지기 때문이다. 내용이 같으니 값은 같다. 같은 까닭으로, 다른 후보들 사이에서 짝을 정하지 못한 파일이 자리를 내준 옛 내용과 꼭 같으면 이름이 달라도 그쪽과 잇는다(다른 후보들은 `원본 파일이 없다`로 남는다). 어느 옛 기록과도 같지 않게 바뀐 경로(같은 자리에서 다시 돌린 계산)는 ID를 지키므로, 다시 돌리기 전에 옛 출력의 사본을 만들어 두었어도 그 사본은 새 ID를 받는다. `runs_old`를 나중에 따로 scan하면 그때는 `runs`의 옛 ID가 이미 장부에서 빠졌으므로 새 ID가 붙고, `drop`으로 뺐던 계산도 다시 들어온다. 그러니 함께 scan한다.
+If the old folder is set aside instead of deleted (`mv runs runs_old && mv runs_v2 runs`), the displaced content is followed too. Scan `runs_old` along with `runs`: files there that exactly match the old records take over the IDs that were at `runs`, so no run leaves the ledger and the derived values stay as they were. When a vanished file and displaced content are both candidates (a deleted copy, say), the displaced content wins, even if the vanished file matches more of the path. If several files match the displaced content (a copy of the old folder scanned as well, say), the order above applies, and a remaining tie goes to the file whose modification time matches the record (the moved original), then to the first path in sorted order. Leaving it unlinked would remove those IDs from the ledger; the content is the same, so the values are the same. For the same reason, a file that could not choose among its other candidates is linked to displaced content with exactly its content even under another name (the other candidates stay `원본 파일이 없다`). A path whose new content matches no old record (a run repeated in place) keeps its ID, so a copy of the old output made before the rerun gets a new ID. Scanning `runs_old` later on its own does not work: by then the old IDs at `runs` have left the ledger, so new IDs are given and runs removed with `drop` come back. Scan both together.
 
-일부 폴더만 scan해도, 지정한 경로 밖의 장부 출력 가운데 장부를 만든 뒤 바뀐 것은 이번에 읽은 출력과 내용이 이어지면 함께 다시 읽는다. 이번에 읽은 바뀐 출력의 내용 전체나 앞 실행이 그 출력의 옛 기록과 꼭 같거나(그 내용이 이리로 왔다), 그 출력의 지금 내용이 이번에 읽은 출력의 옛 내용으로 시작하는(그리로 갔다) 경우다. 이번에 읽은 출력이 없어진 출력과 꼭 같으면, 지금 내용이 그와 꼭 같아 그 ID를 다툴 다른 출력도 읽는다. 뒤의 두 경우는 첫 실행의 시작 시각이 같은 파일만 끝까지 읽어 본다. 다시 읽은 출력도 같은 식으로 사슬을 끝까지 따라간다(제 옛 내용과 같은 앞 실행으로는 찾지 않는다). 그래서 폴더 사이에서 맞바꾸거나 돌려 바꾼 출력(그 뒤 이어 돌리거나 다시 돌린 것 포함)을 한 폴더씩 따로 scan해도 함께 scan한 것과 결과가 같다. 다만 옮긴 뒤 뒤 실행을 잘라 내 장부가 통째로 본 적 없는 내용이 된 출력은 scan 차례에 따라 ID가 달라질 수 있으니 함께 scan한다. 이렇게 더 읽은 파일은 `지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다): …`로 알린다. 이번 출력과 내용이 이어지지 않는 파일(시각만 바뀐 파일, 같은 자리에서 다시 돌리거나 이어 돌린 파일 등)은 읽지 않고 `장부를 만든 뒤 원본 파일이 바뀌었다` 표시만 남는다. 장부에 없는 새 파일(비켜 둔 옛 폴더 등)은 찾아 읽지 않으므로 위처럼 함께 scan해야 한다.
+When only some folders are scanned, ledger outputs outside them that changed since the ledger was made are read again as well when their content links up with what was read: when the whole content, or the leading runs, of a changed output read now exactly matches their old record (the content came from there), or when their current content starts with the old content of an output read now (it went there). When an output read now exactly matches an output that has vanished, other outputs whose current content matches it exactly are read too, since they compete for its ID. For the last two kinds, only files whose first run started at the same moment are read in full. Files read this way are followed the same way, along the whole chain (leading runs that match a file's own old content are not used to search), so outputs swapped or rotated between folders, even if one was then continued or rerun, give the same result scanned one folder at a time as scanned together. An output that was moved and then cut back to content the ledger never saw as a whole may get different IDs depending on the scan order, so scan those together. The extra files are reported as `지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다): …` ("N changed ledger outputs outside the given paths were read as well (their content links up with this scan)"). Changed files whose content does not link up with this scan (only touched, rerun or continued in place, and so on) are not read and keep the `장부를 만든 뒤 원본 파일이 바뀌었다` flag. New files that are not in the ledger (a set-aside old folder, say) are not searched for, so scan those together as above.
 
-다음 경우에는 잇지 않는다. 옮긴 파일의 계산은 새 ID를 받는다.
+No link is made in these cases, and the moved runs get new IDs:
 
-- 옛 파일이 아직 있다(옮기지 않고 복사했다). 옛 ID와 차이값은 그대로이고, 복사본의 계산이 새 ID로 더 들어와 서로 `시작 구조·설정이 같음` 메모로 짝지어진다.
-- 옮기는 동안 파일이 바뀌었다(계산이 이어서 돌았거나 줄 끝을 바꿨다). 옛 ID는 `원본 파일이 없다`가 붙은 채 남고, 차이값은 옛 ID를 그대로 써서 "확인 필요"가 된다(사용 불가이던 것은 그대로).
-- 같은 내용의 파일이 여럿인데 이름까지 바뀌었거나, 이름·폴더로도 어느 것이 어느 것인지 정할 수 없다. 이때도 옛 ID는 `원본 파일이 없다`로 남는다.
+- The old file still exists (the folder was copied, not moved). The old IDs and derived values are unchanged; the copy's runs are added with new IDs and point at the originals with the "same starting structure and settings" note.
+- The file changed on the way (the run continued, or line endings were converted). The old IDs stay in the ledger with `원본 파일이 없다`, and derived values keep the old IDs and become "check" (or stay unusable).
+- Several files have the same content and were also renamed, or neither names nor folders tell which is which. The old IDs again stay with `원본 파일이 없다`.
 
-새 ID를 받았으면 새 ID로 차이값을 다시 `derive`하거나, 장부를 새로 만들어 scan과 derive를 다시 한다.
+With new IDs, derive the values again with them, or start a new ledger in the new place and derive there.
 
 ---
 
-## 9. 차이값 계산과 전제 검사
+## 9. Derived values and premise checks
 
-### 9.1 식 문법
+### 9.1 Formula syntax
 
 ```text
 r2 - r3 - r4
@@ -833,80 +845,80 @@ r3 + r4 - 2*r5
 0.5*r7 - r2
 ```
 
-- 항은 `[+|-] [계수*] rN`이다. 계수는 부호 없는 정수나 소수(`2`, `0.5`)이고 반드시 `*`로 붙인다.
-- 빈칸은 마음대로 둔다.
-- 괄호, 나눗셈, 지수 표기, 유니코드 빼기(`−`)는 쓸 수 없다. 나누려면 `--per`를 쓴다.
-- 읽지 못하면 `식을 읽지 못했다: 'r1 - 2r5' (예: 'r3 - r1 - 2*r2')`로 끝난다.
+- Terms are `[+|-] [coefficient*] rN`. A coefficient is an unsigned integer or decimal (`2`, `0.5`) followed by `*`.
+- Spaces are free.
+- No parentheses, division, exponents or Unicode minus (`−`). Use `--per` to divide.
+- An unreadable formula stops with `식을 읽지 못했다: 'r1 - 2r5' (예: 'r3 - r1 - 2*r2')`.
 
-주의: 연산자 없이 붙여 쓴 `r1 r5`는 `r1 + r5`로 읽는다. 같은 ID를 두 번 쓰면(`r1 - r5 - r5`) 그대로 두 항으로 계산한다.
+Careful: `r1 r5` with no operator is read as `r1 + r5`; a repeated ID (`r1 - r5 - r5`) is kept as two terms.
 
-값은 `Σ 계수 × 에너지(Ha) × 27.211386245988 / per` eV이고, kJ/mol은 여기에 96.48533212331을 곱한다.
+The value is `Σ coefficient × energy (Ha) × 27.211386245988 / per` eV; kJ/mol multiplies that by 96.48533212331.
 
-### 9.2 `--kind` 고르기
+### 9.2 Choosing `--kind`
 
-**무엇을 뺐는지**로 고른다. 경고를 없애려고 바꾸지 않는다.
+Choose by **what was subtracted**, never to silence a warning.
 
-| `--kind` | 쓰는 경우 | 식의 모양 |
+| `--kind` | Use for | Shape |
 |---|---|---|
-| `interaction` | 복합체 구조에서 그대로 잘라 낸(이완하지 않은) 조각을 뺄 때 | E(AB) − E(A@AB) − E(B@AB) |
-| `adsorption` | 표면 위 분자. 따로 이완한 표면과 분자를 뺄 때 | E(표면+분자) − E(표면) − E(분자) |
-| `binding` | 분자–분자. 따로 이완한 단량체를 뺄 때 | E(AB) − E(A) − E(B) |
-| `deformation` | 고정 조각 − 이완 조각 | E(A@AB) + E(B@AB) − E(A) − E(B) |
-| `relative` | 같은 조성의 다른 구조·배치 | E(구조 2) − E(구조 1) |
-| `other` | 그 밖의 조합(반응 에너지 등) | 자유 |
+| `interaction` | fragments cut out of the complex geometry, not relaxed | E(AB) − E(A@AB) − E(B@AB) |
+| `adsorption` | molecule on a surface, with separately relaxed surface and molecule | E(surface+molecule) − E(surface) − E(molecule) |
+| `binding` | molecule–molecule, with separately relaxed monomers | E(AB) − E(A) − E(B) |
+| `deformation` | frozen fragments minus relaxed fragments | E(A@AB) + E(B@AB) − E(A) − E(B) |
+| `relative` | other structures or configurations of the same composition | E(structure 2) − E(structure 1) |
+| `other` | anything else (reaction energies …) | free |
 
-정의와 흔한 실수는 [`references/energy-definitions.md`](references/energy-definitions.md)에 있다.
+Definitions and common mistakes: [`references/energy-definitions.md`](references/energy-definitions.md) (Korean).
 
-### 9.3 모든 종류에 공통인 검사
+### 9.3 Checks for every kind
 
-**항의 상태.** 사용 가능이 아닌 계산(확인 필요·사용 불가)이 들어가면 그 상태가 차이값에 그대로 넘어온다(`r6 사용 불가(…)`, `r4 확인 필요(…)`).
+**Run status.** An unusable or check run passes its status to the derived value (`r6 사용 불가(…)`).
 
-**사용 불가가 되는 경우**
+**Unusable**
 
-| 이유 | 조건 |
+| Reason | Condition |
 |---|---|
-| `서로 다른 프로그램의 전체 에너지를 뺐다` | CP2K와 QE를 섞음 |
-| `설정이 다른 계산끼리 뺐다: <항목>(값 / 값)` | 아래 설정이 다름. 한쪽 출력에만 있으면 `없음`과 다른 것으로 본다 |
-| `설정이 다른 계산끼리 뺐다: <원소> 기저(…)`, `퍼텐셜`, `U`, `J` | 같은 원소의 기저·퍼텐셜·U·J가 다름. U·J가 없는 계산은 0으로 본다 |
-| `원자 수가 맞지 않는다: O +1, H +2` | 계수를 곱한 원소별 원자 수가 0이 아님(`other`는 확인 필요이고 문구가 `원자 수가 상쇄되지 않는다: …`이다) |
-| `전체 원자 수가 맞지 않는다(rN n개, …)` | 조성을 출력에서 읽지 못했는데 계수를 곱한 전체 원자 수가 상쇄되지 않음(`other` 제외) |
-| `전체 전하가 맞지 않는다` | 계수를 곱한 전하 합이 0이 아님(`other`는 확인 필요) |
+| `서로 다른 프로그램의 전체 에너지를 뺐다` | CP2K and QE mixed |
+| `설정이 다른 계산끼리 뺐다: <item>(value / value)` ("runs with different settings were subtracted") | one of the settings below differs; a setting missing from one output counts as different (`없음`) |
+| `설정이 다른 계산끼리 뺐다: <El> 기저(…)` / `퍼텐셜` / `U` / `J` | basis / pseudopotential / U / J of the same element differs; a run without U or J counts as 0 |
+| `원자 수가 맞지 않는다: O +1, H +2` ("atoms do not balance") | coefficient-weighted atoms per element do not cancel (`other`: check, worded `원자 수가 상쇄되지 않는다: …`, "atoms do not cancel") |
+| `전체 원자 수가 맞지 않는다(rN n개, …)` ("total atom counts do not balance") | the composition of a run is unknown (see the check row `<ids>의 조성을 출력에서 읽지 못해 …` below) and the coefficient-weighted total atom counts do not cancel; not for `other` |
+| `전체 전하가 맞지 않는다` ("total charge does not balance") | coefficient-weighted charges do not cancel (`other`: check) |
 
-다르면 사용 불가가 되는 설정: 범함수(QE는 `xc_id` 번호), 분산 보정, CUTOFF, REL_CUTOFF, ecutwfc, ecutrho, 방법, HF 비율·퍼텐셜, 용매 유전율, 전기장(CP2K 주기 전기장, QE Berry 위상), 톱니 퍼텐셜·쌍극자 보정, 고립계·경계 보정, 게이트, GC-SCF, FCP, ecutfock, 스핀-궤도 결합, Hubbard J0·B·E2·E3, 수정 운동 에너지(qcutz), 외력, 외부 자기장, 목표 압력, DFT+U 방식·투영자.
+Settings whose difference makes a value unusable: functional (QE by `xc_id`), dispersion, CUTOFF, REL_CUTOFF, ecutwfc, ecutrho, method, HF fraction and potential, solvent permittivity, electric field (CP2K periodic field, QE Berry phase), sawtooth and dipole correction, isolated-system and boundary corrections, gate, GC-SCF, FCP, ecutfock, spin–orbit coupling, Hubbard J0 and B/E2/E3, modified kinetic energy (qcutz), external forces, external magnetic field, target pressure, DFT+U method and projector.
 
-**확인 필요가 되는 경우**
+**Check**
 
-| 이유 | 조건 |
+| Reason | Condition |
 |---|---|
-| `다른 설정이 있다: <항목>` | k점 격자, 전자 온도, 스미어링·점유 방식, 셀 크기(길이만), 주기성, 푸아송 풀이, eps_scf, conv_thr, 스핀 처리(QE), 자화 구속, EXX q점 격자가 다름 |
-| `출력에 없어 같은지 비교하지 못한 설정: …` | 범함수·컷오프·기저·퍼텐셜이 출력에 없는 계산이 있음. 범함수·컷오프는 다른 항에 있으면 위 규칙(`없음`과 다르다)으로 사용 불가가 되고, 기저·퍼텐셜은 비교에서 빼고 확인 필요로만 둔다 |
-| `<원소> 기저(… · …): 원소 하나에 값이 둘 이상이고 종류 이름이 계산마다 달라, 같은 원자에 같은 값을 썼는지 출력으로 확인하지 못했다. 입력의 &KIND와 좌표로 확인` | 한 원소에 기저·퍼텐셜이 둘 이상인데 종류 이름이 계산마다 다름(퍼텐셜이면 `<원소> 퍼텐셜(…)`). 상호작용 에너지에서 [9.5절](#95-상호작용-에너지의-조각-구조-검사)의 같은 자리 비교를 할 수 있으면 그 결과(사용 불가 또는 메모)로 대신하고 이 이유는 붙지 않는다 |
-| `QE 출력에서 전하를 구하지 못했다(종별 원자가·전자 수). 입력에서 같은지 확인` | QE 출력에서 전하를 계산하지 못함 |
-| `rX은(는) 파일의 앞선 실행이다. 같은 파일에 뒤 실행 rY이(가) 있다(…)` | 다시 돌린 계산이 같은 파일 뒤에 있는데 앞 실행을 씀 |
-| `<ids>의 조성을 출력에서 읽지 못해 원소별 원자 수 균형을 검사하지 못했다` | 조성을 모름 |
+| `다른 설정이 있다: <items>` ("some settings differ") | k-point grid, electronic temperature, smearing/occupations, cell lengths (not angles), periodicity, Poisson solver, eps_scf, conv_thr, spin treatment (QE), magnetisation constraint, EXX q mesh |
+| `출력에 없어 같은지 비교하지 못한 설정: …` ("could not compare, missing from the output") | functional, cutoff, basis or pseudopotential missing from an output. A functional or cutoff present in another term makes the value unusable by the rule above (`없음` differs), with this reason added; a missing basis or pseudopotential is left out of the comparison and only gives check |
+| `<El> 기저(… · …): 원소 하나에 값이 둘 이상이고 종류 이름이 계산마다 달라, 같은 원자에 같은 값을 썼는지 출력으로 확인하지 못했다. 입력의 &KIND와 좌표로 확인` (also `퍼텐셜`) | one element carries two or more bases or pseudopotentials under kind names that differ between runs, so the output cannot show that each atom got the same one ("check it from the input's &KIND and coordinates"); for interaction energies the same-site test of [§9.5](#95-fragment-geometry-for-interaction-energies) settles it when it can |
+| `QE 출력에서 전하를 구하지 못했다(종별 원자가·전자 수). 입력에서 같은지 확인` | the total charge could not be worked out from a QE output (valences per species, number of electrons); check in the inputs that the charges agree |
+| `rX은(는) 파일의 앞선 실행이다. 같은 파일에 뒤 실행 rY이(가) 있다(…)` | rX is an earlier run in a file that has a later run rY (a rerun) |
+| `<ids>의 조성을 출력에서 읽지 못해 …` | composition unknown, atom balance not checked |
 
-**메모만 붙는 경우**: 프로그램 버전이 다름(`프로그램 버전이 다르다`).
+**Note only**: different program versions (`프로그램 버전이 다르다`).
 
-### 9.4 종류별 검사
+### 9.4 Checks per kind
 
-| 검사 | interaction | adsorption·binding | deformation | relative | other |
+| Check | interaction | adsorption, binding | deformation | relative | other |
 |---|---|---|---|---|---|
-| 원자·전하 균형 | 사용 불가 | 사용 불가 | 사용 불가 | 사용 불가 | 확인 필요 |
-| 기준이 완료된 최적화인가 | 이완된 조각이면 확인 필요 | 아니면 확인 필요(고립 원자는 예외) | - | - | - |
-| 복합체가 완료된 최적화인가 | - | 아니면 확인 필요 | - | - | - |
-| 조각 좌표가 복합체와 맞는가 | 검사([9.5절](#95-상호작용-에너지의-조각-구조-검사)) | - | - | - | - |
-| 유령 원자 있는 조각과 없는 조각 섞음 | 사용 불가 | - | - | - | - |
-| 고정 원자 수 균형 | - | 검사([9.6절](#96-고정-원자-검사)) | - | 검사 | - |
-| 값이 0 이상이고 이완 조각이 완료된 최적화인가 | - | - | 아니면 확인 필요 | - | - |
-| 시작 구조·설정이 같은 두 계산 | - | - | - | 확인 필요 | - |
-| 부호 약속 메모 | 붙음 | 붙음 | - | - | - |
-| BSSE 메모(CP2K) | 붙음 | 붙음 | - | - | - |
+| atom and charge balance | unusable | unusable | unusable | unusable | check |
+| references are finished optimisations | relaxed fragments → check | if not → check (isolated atoms exempt) | - | - | - |
+| complex is a finished optimisation | - | if not → check | - | - | - |
+| fragment coordinates match the complex | yes ([§9.5](#95-fragment-geometry-for-interaction-energies)) | - | - | - | - |
+| fragments with and without ghost atoms mixed | unusable | - | - | - | - |
+| fixed-atom balance | - | yes ([§9.6](#96-fixed-atoms)) | - | yes | - |
+| value ≥ 0 and relaxed fragments finished | - | - | if not → check | - | - |
+| two terms with the same start and settings | - | - | - | check | - |
+| sign-convention note | yes | yes | - | - | - |
+| BSSE note (CP2K) | yes | yes | - | - | - |
 
-- **부호 약속 메모**: 원자가 가장 많은 항(복합체)을 빼는 식이면 `부호 약속: 원자가 가장 많은 rN을(를) 빼는 식이라 결합이 안정하면 양수다. 본문의 정의와 부호가 같은지 확인`.
-- **BSSE 메모**: 식의 첫 항이 CP2K(원자 중심 기저)이면 `원자 중심 기저라 BSSE 보정 여부를 밝혀야 한다`. counterpoise로 계산했어도 붙는다. 본문에 보정 여부를 쓰라는 뜻이다.
-- **adsorption과 binding**은 같은 검사를 한다. 이름만 다르다. 기준이 이완 계산이 아니면 `기준 rN이(가) 이완 계산이 아니다. 따로 이완한 구조의 단일점이라는 근거가 없으면 흡착·결합 에너지가 아니라 상호작용 에너지(E_int)다`.
+- **Sign-convention note**: when the term with the most atoms (the complex) is subtracted, "binding is positive when stable; check that the sign matches the definition in the text".
+- **BSSE note**: when the first term is a CP2K run (atom-centred basis), "say whether BSSE was corrected". It appears even for counterpoise sets; it asks you to state the correction in the text.
+- **adsorption and binding** run identical checks; only the label differs. A reference that is not a relaxed run gives `기준 rN이(가) 이완 계산이 아니다. …` ("reference rN is not a relaxed run; without evidence it is a single point on a separately relaxed structure, this is an interaction energy, not an adsorption/binding energy").
 
-[4.2절](#42-차이값-만들기-derive)의 E_int 식(`r2 - r3 - r4`)을 `--kind binding`으로 잘못 만들면 이렇게 나온다. 따라 하는 장부에서는 실행하지 않는다. derive는 결과를 장부에 저장하고 지우는 명령이 없어([15장](#15-자주-묻는-질문)), E_wrong이 남으면 [4.5절](#45-원고-대조-audit) audit에서 −0.227 eV가 E_int·E_wrong 둘 다와 맞아 "일치" 두 줄(paper.md:6, :24)이 "확인 필요"(`쓸 수 없는 계산과도 같은 값이라 출처를 구분해야 함`)로 바뀐다. 실행했다면 15장대로 장부에서 손으로 지운다.
+The §4.2 interaction formula (`E_int`, `r2 - r3 - r4`) built with `--kind binding` by mistake gives the output below. Do not run this on the walkthrough ledger: derive stores the result and there is no delete command, so with `E_wrong` present the §4.5 audit matches −0.227 eV to both `E_int` and `E_wrong` and turns two "match" rows into "check" (`쓸 수 없는 계산과도 같은 값이라 출처를 구분해야 함`, "also equal to a value that is not usable; the source must be told apart"). If you did run it, remove the entry by hand ([§15](#15-faq)).
 
 ```text
 E_wrong = r2 - r3 - r4 = -0.227139 eV = -227.14 meV = -21.916 kJ/mol
@@ -916,225 +928,234 @@ E_wrong = r2 - r3 - r4 = -0.227139 eV = -227.14 meV = -21.916 kJ/mol
 - (메모) 원자 중심 기저라 BSSE 보정 여부를 밝혀야 한다
 ```
 
-### 9.5 상호작용 에너지의 조각 구조 검사
+(Status: check. "References r3, r4 are not relaxed runs …" and "complex r2 is not a relaxed run".)
 
-`--kind interaction`이고 복합체가 단일점이면, 각 조각의 좌표가 복합체 안에 그대로 있는지 본다.
+### 9.5 Fragment geometry for interaction energies
 
-- 조각 전체를 **한 번의 평행 이동**으로 옮겨 모든 원자가 같은 원소의 복합체 원자와 **0.002 Å 안**에서 겹쳐야 한다. 평행 이동은 가장 잘 맞는 것을 찾지 않고 이렇게 정한다: 조각에서 복합체에 가장 적은 원소의 원자 하나를 복합체의 같은 원소 원자에 정확히 겹치는 평행 이동을 차례로 해 보고, 나머지 모든 원자가 같은 원소의 복합체 원자와 0.002 Å 안에 있는지 본다. 그래서 원자마다는 0.002 Å 안이라도, 기준으로 삼은 원자와 반대 방향으로 어긋나 기준 원자에서 그 원자까지의 벡터가 복합체와 0.002 Å 넘게 다르면 맞지 않는다고 나온다. 기준 원자가 아닌 두 원자 사이의 벡터는 0.004 Å까지 달라도 통과할 수 있다. 회전과 주기 영상은 시도하지 않는다.
-- 맞지 않으면 확인 필요: `조각 rN의 좌표가 복합체 rM 안의 위치와 맞지 않는다(평행 이동은 허용). …`
-- 모든 조각이 맞고 계수 비가 정수이면, 조각들이 복합체의 원자를 **겹치지 않고 한 번씩 모두 덮는지** 본다. 같은 조각을 두 번 셌거나 빠진 부분이 있으면 확인 필요. 맞으면 `조각 좌표가 복합체 … 모두 덮는다(평행 이동 허용, 0.002 Å 안)` 메모가 붙는다.
-- 이때 모든 항이 한 원소에 같은 기저·퍼텐셜 둘 이상을 적었으면(복합체와 각 조각에 종류 `O1`, `O2`가 다 있고 기저가 서로 다른 경우 등) 같은 자리 원자끼리 비교한다. 다르면 사용 불가(`설정이 다른 계산끼리 뺐다: <원소> 기저(같은 자리 원자가 rN X / rM Y)`), 모두 같으면 `원소 하나에 값이 둘 이상이라 같은 자리 원자끼리 비교했다(모두 같다): …` 메모가 붙는다. 어떤 항에 그 값 가운데 일부만 있으면(`O1`만 든 조각) 자리를 비교하지 않는다. 원소로 묶은 값이 달라 [9.3절](#93-모든-종류에-공통인-검사)의 규칙으로 이미 사용 불가가 되므로, 원자마다 기저가 자리와 같아도 사용 불가로 나온다. 이런 값은 직접 확인한다.
-- 복합체가 구조 최적화 계산이면 출력에는 처음 구조만 있으므로 검사하지 않고 메모만 남긴다. 좌표가 없으면(원자 3000개 초과, PRINT_LEVEL LOW 등) 역시 메모만 남긴다.
-- 경우의 수가 너무 많으면(배치 20,000번 또는 원자 선택 2,000,000번) 끝까지 검사하지 못했다고 확인 필요로 알린다.
+For `--kind interaction` with a single-point complex, each fragment's coordinates must sit inside the complex.
 
-### 9.6 고정 원자 검사
+- The whole fragment is moved by **one rigid translation**. The translation is fixed by placing one atom of the fragment (of the element rarest in the complex) exactly on a complex atom of the same element, trying each such complex atom in turn. Every other atom must then land on a complex atom of the same element **within 0.002 Å**, so atoms that are each within 0.002 Å of the complex but displaced in opposite directions can still fail. Equivalently, the vector from the anchor atom to any other atom must match the complex within 0.002 Å, while the vector between two non-anchor atoms may differ by up to 0.004 Å and still pass. Rotations and periodic images are not tried.
+- A fragment that does not fit gives "check": `조각 rN의 좌표가 복합체 rM 안의 위치와 맞지 않는다(평행 이동은 허용). …`
+- When all fragments fit and the coefficient ratios are integers, the fragments must **cover every atom of the complex exactly once**. A fragment counted twice or a missing part gives "check"; success gives the note seen in the walkthrough.
+- When every term lists the same two or more bases or pseudopotentials for one element (different kinds, e.g. O1 and O2 in the complex and in each fragment), the atoms that sit on the same site in a fragment and in the complex are compared once the cover is found. A difference is unusable: `설정이 다른 계산끼리 뺐다: <El> 기저(같은 자리 원자가 rN X / rM Y)` ("runs with different settings were subtracted: the atom on the same site has X in rN and Y in rM"); agreement gives a note. If a term lists only some of those values (a fragment that contains only O1), no site is compared: the per-element rule of [§9.3](#93-checks-for-every-kind) already makes the value unusable, even when every atom has the same basis as its site. Check such values by hand.
+- A complex that is a geometry optimisation only has its starting geometry in the output, so the test is skipped with a note. Without coordinates (more than 3000 atoms, PRINT_LEVEL LOW …) it is also skipped with a note.
+- If the search grows too large (20,000 placements or 2,000,000 atom selections), the value gets "check" saying the cover could not be verified.
 
-`adsorption`, `binding`, `relative`에서 완료된 최적화 항만 대상으로, 계수를 곱한 고정 원자 수의 합이 0인지 본다. 슬랩 아래층을 고정했다면 복합체와 깨끗한 슬랩이 같은 수의 원자를 고정했는지 확인하는 검사다.
+### 9.6 Fixed atoms
 
-- CP2K: 출력 옆 입력 파일의 `&FIXED_ATOMS` `LIST`를 센다. `@INCLUDE`, `@SET`, `@IF`를 풀고, CP2K가 50바이트로 자른 입력 이름은 `PROJECT`와 `RUN_TYPE`으로 찾는다.
-- QE: 출력의 `ATOMIC_POSITIONS`에서 플래그에 0이 있는 원자를 센다.
-- 개수를 알 수 없으면 확인 필요: `고정 원자 수를 알 수 없다(rN: …). 입력의 FIXED_ATOMS·if_pos에서 복합체와 기준이 같은 원자를 고정했는지 확인`. CP2K에서 입력을 못 찾았거나(잘린 입력 이름에 맞는 후보가 여럿인 경우 포함), `COMPONENTS_TO_FIX`가 XYZ가 아닌 블록이 있거나, 입력이 출력보다 나중에 바뀌었거나, 전처리 지시문·변수를 풀지 못했거나, `LIST`를 읽지 못했거나, 고정 원자를 `MOLNAME` 등으로 지정한 경우다.
-- QE는 플래그 셋 가운데 하나라도 0이면(`1 1 0`처럼 한 방향만 고정해도) 고정 원자 하나로 센다. 그래서 방향만 다르게 고정한 두 계산도 개수가 같으면 통과한다. QE는 플래그를 출력의 `ATOMIC_POSITIONS`에서 읽으므로 입력 파일과는 상관없다(출력에 그 블록이 없으면 `고정 원자 수를 알 수 없다(rN: 기록 없음). …`가 된다).
-- 수가 맞지 않으면 확인 필요: `고정 원자 수가 맞지 않는다(r13 2개, r15 0개). …`
-- 개수만 비교하고 어느 원자인지는 비교하지 않는다.
+For `adsorption`, `binding` and `relative`, over the terms that are finished optimisations, the coefficient-weighted number of fixed atoms must cancel: if you froze the bottom layers of a slab, the complex and the clean slab must freeze the same number of atoms.
 
-### 9.7 QE 전용 검사
+- CP2K: `LIST` entries of `&FIXED_ATOMS` in the input next to the output, after expanding `@INCLUDE`, `@SET` and `@IF`. Input names that CP2K truncated at 50 bytes are matched by `PROJECT` and `RUN_TYPE`.
+- QE: atoms with a 0 among their `ATOMIC_POSITIONS` flags in the output.
+- Unknown count gives "check": `고정 원자 수를 알 수 없다(rN: …). …`. This happens for CP2K when the input is not found (including a truncated input name that matches several candidates), a `COMPONENTS_TO_FIX` block is not XYZ, the input is newer than the output, a preprocessor directive or variable cannot be resolved, or the fixed atoms are not a plain numeric `LIST` (`MOLNAME` …). QE counts an atom as fixed if any of its three flags is 0 (even `1 1 0`), so two QE runs that fix different directions still pass when the counts match. QE flags are read from the output's `ATOMIC_POSITIONS`, so input files play no part; an output without that block gives `고정 원자 수를 알 수 없다(rN: 기록 없음). …` ("check").
+- Unequal counts give "check": `고정 원자 수가 맞지 않는다(r13 2개, r15 0개). …`
+- Only counts are compared, not which atoms.
 
-모든 항이 QE일 때 k점을 비교한다.
+### 9.7 QE-only checks
 
-- 입력 파일을 모두 찾았고 같은 방식(automatic 등)으로 적었는데 다르면 확인 필요: `k점 격자가 다르다(입력 K_POINTS: 4x4x4, 이동 1 1 1 / 6x6x6)`.
-- 다른 방식으로 적었으면 출력의 k점 목록 지문(가장 짧은 |k+G|와 무게)으로 같은 격자인지 본다.
-- 입력을 못 찾은 계산이 있으면 대칭으로 줄인 k점 수나 출력 목록이 다를 때 확인 필요.
-- 같은 입력 파일을 읽었다는 출력들이 서로 다르면 그 입력이 실제로 쓴 입력이 아닐 수 있다고 알린다.
+When every term is a QE run, k-points are compared.
 
-그 밖에: U+V·오비탈별 U가 있으면 확인 필요, 분산 보정이 TS-vdW인지 MBD인지 출력으로 구분되지 않으면 확인 필요, 외력 값을 비교할 수 없으면 확인 필요, 자화 구속·0이 아닌 목표 압력·외력이 한 일은 메모.
+- Inputs found, written the same way (e.g. both automatic) but different: check, `k점 격자가 다르다(입력 K_POINTS: 4x4x4, 이동 1 1 1 / 6x6x6)` ("k-point grids differ").
+- Written differently: the k-point list printed in the outputs (shortest |k+G| and weight) decides whether the grids are the same.
+- An input missing: check if the reduced counts or printed lists differ.
+- Outputs that claim to have read the same input but disagree: the input may not be the one actually used.
 
-### 9.8 저장과 갱신
+Also: U+V or orbital-resolved U → check; dispersion that cannot be told apart between TS-vdW and MBD → check; external forces that cannot be compared → check; magnetisation constraints, non-zero target pressure and work of external forces → notes.
 
-차이값은 식, 종류, per, 값, 상태, 이유, 메모와 함께 장부에 저장된다. `scan`, `drop`, `drop --restore`는 저장된 모든 차이값을 저장된 ID와 식으로 다시 판정한다. scan은 값·상태가 바뀐 차이값을 `지난 검사 뒤 바뀐 계산:`에 알리고, drop은 그 ID를 쓰는 차이값 이름만 `영향받은 차이값: …`으로 알린다.
+### 9.8 Storage and refresh
 
-- 다시 돌린 계산이 같은 출력 파일을 덮어썼으면 같은 ID를 유지하므로 scan 한 번으로 차이값이 새 값이 된다.
-- 새 파일에 쓰거나 같은 파일 뒤에 이어 썼으면 새 ID가 붙으므로, 차이값은 옛 계산의 값을 그대로 쓴다. 새 파일에 쓴 경우는 차이값 상태도 그대로라 따로 알리지 않는다. 이어 쓴 경우에는 차이값이 "확인 필요"(`rX은(는) 파일의 앞선 실행이다. …`)가 되고, scan이 `rN: <파일>에 새 실행이 생겼다(k번째). 이 파일의 앞 실행을 쓰는 차이값은 새 ID로 고친다`라고 알린다. 이때는 새 ID로 derive를 다시 한다.
+Each derived value is stored with its formula, kind, per, value, status, reasons and notes. `scan`, `drop` and `drop --restore` re-evaluate every stored value with its stored IDs and formula. `scan` lists values whose value or status changed under `지난 검사 뒤 바뀐 계산:` ("changed since the last scan"), while `drop` only names the values that use the dropped or restored IDs (`영향받은 차이값: …`, "affected derived values").
+
+- A rerun that **overwrote the same output file** keeps the run's ID, so one scan gives every derived value the new energy.
+- A rerun **written to a new file** gets a new ID; the derived value keeps the old run's energy and status, so scan reports nothing about it.
+- A rerun **appended to the same file** also gets a new ID; scan says `rN: <file>에 새 실행이 생겼다(2번째). 이 파일의 앞 실행을 쓰는 차이값은 새 ID로 고친다` ("a new run appeared in the file; fix derived values that use its earlier run to the new ID"), and the derived value keeps the old energy but becomes "check".
+
+In the last two cases, run `derive` again with the new ID.
 
 ---
 
-## 10. 원고 대조
+## 10. Manuscript audit
 
-### 10.1 읽는 파일
+### 10.1 Input files
 
-- 이름이 `.tex`로 끝나면 LaTeX로, 그 밖의 파일(`.md`, `.txt` 등)은 Markdown·일반 글로 읽는다.
-- 인코딩: BOM이 있으면 그것을 따른다(UTF-8, UTF-16, UTF-32. `--encoding`보다 먼저다). 없으면 UTF-8로 읽고, UTF-8이 아니면 CP949(EUC-KR)로 짐작해 읽는다. CP949로 읽으면 ASCII 영문자(`eV`의 `e` 등)가 한글의 둘째 바이트로 먹히는 Latin-1·Windows-1252 원고가 있어, ASCII 글자를 먹지 않거나 먹은 수의 10배 이상 한글이 있을 때만 CP949로 짐작한다. 아니면 UTF-8로 읽고 읽지 못한 글자만 바꾼다. 짐작했거나 읽지 못한 글자가 있으면 결과 끝에 이렇게 알리고 `--strict`를 1로 끝낸다. 깨진 글자 때문에 이름이나 값을 놓쳤을 수 있다는 뜻이다.
+- Files ending in `.tex` are read as LaTeX; anything else (`.md`, `.txt` …) as Markdown or plain text.
+- Encoding: a BOM decides it (UTF-8, UTF-16, UTF-32; it takes precedence over `--encoding`). Without one the file is read as UTF-8, and if it is not UTF-8, as CP949 (EUC-KR, common for Korean HWP or Windows exports). Decoding a Latin-1 or Windows-1252 file as CP949 can swallow ASCII letters (the `e` of `eV`, say) as the second byte of a Hangul syllable, so CP949 is guessed only when it swallows no ASCII character or the text has at least ten times as many Hangul syllables as swallowed characters; otherwise the file is read as UTF-8 with undecodable bytes replaced. When the encoding was guessed, or some bytes could not be decoded, the end of the output says so and `--strict` exits 1, because broken characters can hide a name or a value:
 
 ```text
 **인코딩을 짐작했거나 글자가 깨진 원고(깨진 글자 탓에 이름이나 값을 놓쳤을 수 있다. UTF-8로 저장하거나 --encoding 으로 지정해 다시 실행):** paper.md(UTF-8이 아니어서 CP949(EUC-KR)로 짐작해 읽었다)
 ```
 
-- 인코딩을 알면 `--encoding cp949`처럼 지정한다. 그러면 짐작하지 않고 이 알림도 없다(그 인코딩으로도 읽지 못한 글자가 있으면 알린다). 여러 원고를 함께 넘기면 모두에 적용된다(BOM이 있는 원고는 BOM을 따른다). 글 인코딩이 아닌 이름(`hex`, `base64` 등)과 ASCII 글(`\`, `~`, `+-` 등 LaTeX 글자 포함)을 그대로 읽지 않는 이름(`unicode_escape`, `utf-7`, `shift_jis_2004` 등)은 `글 인코딩이 아니다: …`로 받지 않는다. NUL 바이트 자리가 지정한 인코딩과 다른 UTF-16·UTF-32를 가리키면(바이트 순서를 붙이지 않은 `utf-16`은 파이썬이 고른 순서와 견준다) `NUL 바이트 자리로 보아 utf-16-be일 수 있다`처럼, 읽은 글에 NUL이 남았으면 `NUL 글자 N개가 있다(…)`처럼 인코딩 알림에 적는다.
-- BOM 없는 UTF-16·UTF-32는 NUL 바이트 자리로 알아보고 `paper.md: BOM 없는 UTF-16-LE로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding utf-16-le 로 지정한다`처럼 멈춘다. 그 밖에 앞 4096바이트에 NUL 바이트가 든 파일은 `글 파일이 아니다(NUL 바이트가 있다)`로 멈추고, 그 뒤에만 NUL이 있으면 읽되 인코딩 알림에 적는다.
-- 줄 끝은 LF, CRLF, CR 모두 된다(LF로 맞춘 뒤 읽는다).
-- Word(`.docx`), ODT, PDF, 옛 Word(`.doc`), HWP, RTF 파일은 파일 첫 바이트로 알아보고 `paper.docx: Word(.docx)·ODT 같은 압축 문서는 읽지 않는다. …`처럼 바로 멈춘다(종료 코드 1). 첫 줄이 `%PDF-1.5 …` 같은 LaTeX 주석인 글 파일은 PDF로 보지 않는다(PDF·HWP 서명으로 시작해도, 파일이 글로 읽히면 문서로 보지 않는다. 글로 읽힌다는 것은 `--encoding`을 주면 그 인코딩, 아니면 UTF-8이나 CP949로 풀리고, 제어 문자나 PDF 구조(`endobj`, 끝의 `startxref`·`%%EOF`)가 없다는 뜻이다). 먼저 글 파일로 바꾼다. 행 번호는 바꾼 파일 기준이다.
+("Manuscripts whose encoding was guessed or that have broken characters (a name or value may have been missed; save as UTF-8 or name the encoding with --encoding): paper.md (not UTF-8, so read as CP949 (EUC-KR) by guess).")
+- If you know the encoding, give it (`--encoding cp949`). Nothing is guessed then and there is no notice, unless some bytes still fail to decode. With several manuscripts it applies to all of them (those with a BOM follow the BOM). Names that are not text encodings (`hex`, `base64` …), and names that do not read ASCII text unchanged (including LaTeX characters such as `\`, `~` and `+-`: `unicode_escape`, `utf-7`, `shift_jis_2004` …), are refused with `글 인코딩이 아니다: …` ("not a text encoding"). If the positions of the NUL bytes point to a UTF-16 or UTF-32 other than the given encoding (plain `utf-16` is compared with the byte order Python picks), the encoding notice says so (`NUL 바이트 자리로 보아 utf-16-be일 수 있다`, "the NUL byte positions suggest utf-16-be"); if the text read still contains NUL characters, it says `NUL 글자 N개가 있다(…)` ("N NUL characters").
+- UTF-16 and UTF-32 without a BOM are recognised from the positions of their NUL bytes and stop with, for example, `paper.md: BOM 없는 UTF-16-LE로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding utf-16-le 로 지정한다` ("looks like UTF-16-LE without a BOM; save as UTF-8 or give --encoding utf-16-le"). Any other file with NUL bytes in its first 4096 bytes stops with `글 파일이 아니다(NUL 바이트가 있다)` ("not a text file (it has NUL bytes)"); NUL bytes only further on are read but reported in the encoding notice.
+- LF, CRLF and CR line endings are all fine (they are turned into LF before reading).
+- Word (`.docx`), ODT, PDF, old Word (`.doc`), HWP and RTF files are recognised by their first bytes and stop the command at once (exit 1), e.g. `paper.docx: Word(.docx)·ODT 같은 압축 문서는 읽지 않는다. …` ("compressed documents such as Word (.docx) and ODT are not read"). A text file whose first line is a LaTeX comment such as `%PDF-1.5 …` is not taken for a PDF: the PDF and HWP signatures count only when the file does not read as text: it must decode (in the `--encoding` given, or else as UTF-8 or CP949) to text without control characters and without PDF structure (`endobj`, or `startxref` or `%%EOF` at the end). Convert documents first; line numbers then refer to the converted file:
 
 ```bash
 pandoc paper.docx -t markdown -o /tmp/paper.md
 python3 scripts/dft_evidence.py audit dft_evidence.json /tmp/paper.md
 ```
 
-- HTML 주석 `<!-- -->`은 모든 파일에서 지운다.
+- HTML comments `<!-- -->` are removed in every file type.
 
 ### 10.2 LaTeX
 
-- `%` 주석(단 `\%`는 아님), `\begin{comment}…\end{comment}`, `\iffalse…\fi`를 지운다. 행 번호는 그대로다.
-- 수식 `$…$`, `\(…\)` 안의 숫자도 읽는다. `\,`, `~` 같은 간격은 빈칸으로, `\mathrm{}`·`\text{}` 같은 감싸개는 벗긴다.
-- 빼기로 읽는 것: `-`, `−`(U+2212), `‐`, `‑`, `‒`, `\textminus`, `$-$`, 숫자 바로 앞의 `–`·`--`.
-- siunitx: `\SI{-0.227}{\electronvolt}`, `\qty{…}{…}`, `\num{…}`, `\SIlist`, `\SIrange`와 단위 매크로(`\electronvolt`, `\milli`, `\kilo`, `\joule`, `\per\mole`, `\hartree`, `\rydberg` 등).
-- 각주(`\footnote`)는 본문 문장에서 떼어 따로 대조한다.
-- `\approx`, `\sim`, `\le`, `\ge` 같은 부등호·근사 기호는 등호처럼 대조한다.
-- **포함 파일은 따라가지 않는다.** `\input`, `\include`, `\subfile`, `\import`, `\subimport` 등에 적힌 파일이 명령줄에 없으면 `**읽지 않은 포함 파일(함께 넘겨 다시 실행):** sections/methods, …`로 알린다. 나뉜 원고는 모든 파일을 함께 넘긴다.
+- `%` comments (not `\%`), `\begin{comment}…\end{comment}` and `\iffalse…\fi` are removed; line numbers are kept.
+- Numbers inside `$…$` and `\(…\)` are read. Spacing (`\,`, `~`) becomes a space; wrappers such as `\mathrm{}` and `\text{}` are dropped.
+- Read as minus: `-`, `−` (U+2212), `‐`, `‑`, `‒`, `\textminus`, `$-$`, and `–`/`--` directly before a number.
+- siunitx: `\SI{-0.227}{\electronvolt}`, `\qty{…}{…}`, `\num{…}`, `\SIlist`, `\SIrange` and unit macros (`\electronvolt`, `\milli`, `\kilo`, `\joule`, `\per\mole`, `\hartree`, `\rydberg` …).
+- Footnotes (`\footnote`) are taken out of the sentence and audited on their own.
+- `\approx`, `\sim`, `\le`, `\ge` are compared as if they were equalities.
+- **Included files are not followed.** If a file named in `\input`, `\include`, `\subfile`, `\import`, `\subimport` … is not on the command line, the output says `**읽지 않은 포함 파일(함께 넘겨 다시 실행):** sections/methods, …` ("include files not read; pass them too and run again"). Pass every file of a split manuscript:
 
 ```bash
 python3 scripts/dft_evidence.py audit dft_evidence.json main.tex sections/*.tex
 ```
 
-### 10.3 표
+### 10.3 Tables
 
-- Markdown 파이프 표, pandoc 표(단순·여러 줄·격자), HTML `<table>`, LaTeX `tabular`·`tabular*`·`tabularx`·`longtable`·`array`를 읽는다.
-- 첫 줄을 머리로 본다. 단위는 열 머리(`(eV)`, `[eV]`, `/ eV`, `(kJ/mol)`)나 행 이름 칸(`E_ads (eV)`)에서 읽는다. **단위가 어디에도 없는 열의 숫자는 읽지 않는다.**
-- 값의 이름은 **칸 안의 글 → 열 머리 → 행 이름** 순서로 정한다.
-- pandoc 표에서 열에 맞지 않는 행은 "읽지 못한 줄"로 알린다. 한글·한자를 두 칸으로 세는 표와 한 칸으로 세는 표를 모두 알아본다.
-- `tblr`(tabularray), `tabu`는 표로 읽지 못한다.
+- Markdown pipe tables, pandoc tables (simple, multiline, grid), HTML `<table>`, and LaTeX `tabular`, `tabular*`, `tabularx`, `longtable`, `array`.
+- The first row is the header. Units come from the column header (`(eV)`, `[eV]`, `/ eV`, `(kJ/mol)`) or the row-label cell (`E_ads (eV)`). **Numbers in a column with no unit anywhere are not read.**
+- A value's name comes from **the text in its cell, then the column header, then the row label**.
+- pandoc rows that fit no column layout are reported as unread lines. Tables that count Hangul/CJK characters as two columns and tables that count them as one are both recognised.
+- `tblr` (tabularray) and `tabu` are not read as tables.
 
-### 10.4 어떤 숫자를 읽는가
+### 10.4 Which numbers are read
 
-**에너지 단위가 붙은 숫자만** 대조한다.
+**Only numbers with an energy unit** are audited.
 
-| 단위 | 표기 |
+| Unit | Spellings |
 |---|---|
 | eV, meV | `eV`, `meV` |
-| 하트리 | `Ha`, `Hartree`, `hartree`, `mHa`, `E_h` |
-| 리드베리 | `Ry`, `Rydberg`, `mRy` |
-| a.u. | 하트리로 읽는다. 맞는 값이 없거나 부호·끝자리·단위만 다르면 "근거 없음"·"불일치" 대신 "확인 필요"(`a.u.를 하트리로 보고 대조했지만 맞는 값이 없다(에너지가 아닌 값일 수 있음)`)로 둔다. 에너지가 아닌 a.u. 값일 수 있어서다. 그래서 맞는 값이 없는 a.u. 값은 `--strict`에 걸리지 않는다. 다만 이름이 다르면 "이름 틀림", 쓸 수 없는 값과만 맞으면 "사용 불가 값"은 그대로 나온다 |
-| kJ/mol, kcal/mol | `kJ/mol`, `kJ mol^-1`, `kJ·mol^-1`, `kJ mol⁻¹` 등. `kJ/mole`, `kJ per mole`, `kJ per mol`은 읽지 못해 "읽지 못한 줄"로 나온다 |
+| Hartree | `Ha`, `Hartree`, `hartree`, `mHa`, `E_h` |
+| Rydberg | `Ry`, `Rydberg`, `mRy` |
+| a.u. | read as Hartree. A value that would be "no evidence" or "mismatch" gives "check" instead (`a.u.를 하트리로 보고 대조했지만 맞는 값이 없다(…)`, "compared as Hartree but nothing matches; may not be an energy"), so a wrong a.u. number never fails `--strict`; "wrong name" and "unusable value" still apply |
+| kJ/mol, kcal/mol | `kJ/mol`, `kJ mol^-1`, `kJ·mol^-1`, `kJ mol⁻¹` …; `kJ/mole`, `kJ per mole` and `kJ per mol` are not read and appear as unread lines |
 
-- 여러 숫자가 단위 하나를 나눠 쓰면(`−0.227 and −0.218 eV`, `−0.227, −0.218, −0.209 eV`) 모두 그 단위로 읽는다.
-- 단위가 없는 소수는 같은 문장에서 단위가 붙은 값과 나란히 있을 때만 그 단위를 빌린다(이유에 `단위가 없어 … 단위 eV로 읽었다`가 붙는다).
-- 읽지 않는 것: %, Å, °, K, D, e, GPa 같은 다른 단위의 숫자, 그림·표·식 번호, 연도, 버전, DOI, 아래·위 첨자, 비율·피복률·전하·거리·각도처럼 에너지가 아닌 말 뒤의 숫자.
-- 쉼표: 0이 아닌 숫자로 시작하고 첫 쉼표 앞이 한~세 자리, 쉼표 뒤가 늘 세 자리인 수(`1,227`, `10,227`, `100,227`, `1,234,567`)는 천 단위로 읽는다. 소수점 쉼표를 쓰는 원고면 잘못 읽어(`-1,227 eV`는 −1227 eV) 대개 "근거 없음"이 된다. 그 밖의 숫자 사이 쉼표(`0,227`, `1,2270`, `1000,227`)는 소수점인지 목록 구분인지 몰라 "확인 필요"(`숫자 사이 쉼표가 소수점인지 목록 구분인지 모른다. 직접 확인`)로 남긴다. 쉼표에서 나뉘어 두 값이 된다(`0,227`은 `0`과 `227`, `-0,227`은 `-0`과 `227`).
-- 지수: 음의 지수(`2.18e-1`, `\num{-2.27e-1}`)는 소수로 바꿔 읽는다. 양의 지수는 값으로 읽지 않는다. `1.2e3`, `1.2E3`, `\num{1.2e3}`, `\SI{1.2e3}{\electronvolt}`, `1.2×10³`은 "읽지 못한 줄"에 오르고, `1.2e+3`, `1.2 × 10^3`은 "확인 필요"(`지수 표기는 읽지 못한다. 직접 확인`)로 나온다. 이때 값 칸에는 지수 `3`이 찍힌다.
-- `±` 뒤의 불확도는 "확인 필요"로 남긴다.
+- Several numbers sharing one unit (`−0.227 and −0.218 eV`, `−0.227, −0.218, −0.209 eV`) all take that unit.
+- A unit-less decimal borrows a unit only when it stands in parallel with a value that has one in the same sentence (the reason then says the unit was borrowed).
+- Not read: numbers with other units (%, Å, °, K, D, e, GPa …), figure, table and equation numbers, years, versions, DOIs, sub- and superscripts, and numbers after non-energy words (ratio, coverage, charge, distance, angle …).
+- Commas: a number that starts with a non-zero digit, has one to three digits before the first comma and exactly three digits after each comma (`1,227`, `10,227`, `100,227`, `1,234,567`) is read with thousands separators, so a decimal comma in such a number is misread (`-1,227 eV` is read as −1227 eV, usually "no evidence"). Other commas between digits (`0,227`, `1,2270`, `1000,227`) are left as "check" (`숫자 사이 쉼표가 소수점인지 목록 구분인지 모른다. 직접 확인`, "cannot tell whether the comma is a decimal point or a list separator"), split at the comma into two values (`0,227` gives `0` and `227`, `-0,227` gives `-0` and `227`).
+- Positive exponents are not read as values. `1.2e3`, `1.2E3`, `\num{1.2e3}`, `\SI{1.2e3}{\electronvolt}` and `1.2×10³` go to the unread lines ([§10.11](#1011-unread-lines-and-include-files)); `1.2e+3` and `1.2 × 10^3` give "check" (`지수 표기는 읽지 못한다. 직접 확인`, "exponent notation is not read; check by hand"), with the exponent shown as the value (`3 eV`).
+- Negative exponents (`2.18e-1`, `\num{-2.27e-1}`) are read as decimals. The uncertainty after `±` is left as "check".
 
-### 10.5 장부와 맞추는 방법
+### 10.5 Matching against the ledger
 
-- 장부 값(계산의 전체 에너지, 차이값, 페르미 준위, 갭)을 원고의 단위로 바꿔 **원고에 적힌 자릿수로 반올림했을 때 같으면** 맞는 것으로 본다. 허용 오차는 마지막 자리의 절반이다. 예: 장부 E_int = −0.227139 eV이면 `−0.23`, `−0.227`, `−0.2271` 모두 맞다.
-- **유효숫자가 2개 미만이면**(`0.009`, `−0.2`) 우연히 같을 수 있어 "일치"를 주지 않고 "확인 필요"로 낮춘다. 다만 이름이 다르면 "이름 틀림"(`The binding energy is 0.009 eV.`는 E_def와 맞아 이름 틀림), 쓸 수 없는 값과만 맞으면 "사용 불가 값"이 그대로 나오니, 이때도 우연히 같은 값인지 확인한다.
-- 맞는 값이 없으면 차례로 찾는다.
-  1. 부호만 반대 → 불일치 `부호가 반대: …`(유효숫자 2개 이상)
-  2. 장부 값과의 차이가 마지막 자리 한 단위 이내 → 불일치 `끝자리가 다름(반올림 확인): …`(유효숫자 2개 이상). 반올림한 장부 값과 끝자리 하나가 달라도 실제 차이가 한 단위를 넘으면 여기에 들지 않는다. 예: 장부 −0.227139 eV에 `−0.228`은 불일치, `−0.226`은 근거 없음.
-  3. 다른 에너지 단위로 바꾸면 같음 → 불일치 `단위가 틀린 듯: …`(유효숫자 3개 이상)
-- 그래도 없으면 근거 없음 `장부에 같은 값이 없음`.
+- Ledger values (total energies of runs, derived values, Fermi levels, gaps) are converted to the manuscript's unit and **rounded to the digits written**. Tolerance is half of the last written digit: with E_int = −0.227139 eV, `−0.23`, `−0.227` and `−0.2271` all match.
+- **Fewer than two significant digits** (`0.009`, `−0.2`) may match by chance, so they never give "match"; it is lowered to "check". A different name still gives "wrong name" (`The binding energy is 0.009 eV.` against E_def = 0.009126 eV), and a match with unusable values only still gives "unusable value"; these too may be coincidences.
+- When nothing matches, in order:
+  1. same magnitude, opposite sign → mismatch `부호가 반대: …` ("opposite sign"; ≥ 2 significant digits)
+  2. within one unit of the last written digit of the unrounded ledger value → mismatch `끝자리가 다름(반올림 확인): …` ("last digit differs, check rounding"; ≥ 2 significant digits). A value one digit off the rounded ledger value but more than one unit from the unrounded value is not caught: with E_int = −0.227139 eV, `−0.228` is a mismatch but `−0.226` is no evidence.
+  3. equal after converting to another energy unit → mismatch `단위가 틀린 듯: …` ("unit looks wrong"; ≥ 3 significant digits)
+- Otherwise: no evidence, `장부에 같은 값이 없음` ("no such value in the ledger").
 
-### 10.6 이름 붙이기
+![Range covered by each way of writing E_int: -0.23, -0.227 and -0.2271 eV contain the ledger value and match, -0.228 is a mismatch and -0.226 has no evidence](docs/images/digits.en.png)
 
-판정에서 가장 중요한 부분은 **원고가 그 값을 무엇이라고 부르는가**다.
+*Five ways of writing E_int, each audited against the ledger of the walkthrough. The bar is the range that the written digits stand for, and the line is the ledger value.*
 
-| 장부 종류 | 원고에서 알아보는 이름(대소문자 무관) |
+### 10.6 Names
+
+The key question is **what the manuscript calls the value**.
+
+| Ledger kind | Names recognised (any case) |
 |---|---|
-| 흡착·결합(`adsorption`, `binding`) | adsorption/physisorption/chemisorption energy, binding energy, E_ads, E_ad, E_b, E_bind, 흡착 에너지, 결합 에너지 |
-| 상호작용(`interaction`) | interaction energy, E_int, 상호작용 에너지 |
-| 변형(`deformation`) | deformation/distortion/strain energy, E_def, 변형 에너지 |
-| 갭 | band gap, HOMO–LUMO gap, E_g, 밴드 갭, 에너지 갭 |
-| 페르미 준위 | Fermi level/energy, E_F, 페르미 준위 |
-| 전체 에너지 | total energy, 전체 에너지, 총 에너지 |
-| 자유 에너지·엔탈피 | free energy, Gibbs, ΔG, ΔH, enthalpy, 자유 에너지, 깁스, 엔탈피 |
-| 그 밖 | barrier, activation, formation, reaction, dissociation, cohesive, surface energy, 장벽, 활성화, 형성·반응·해리 에너지 |
+| adsorption, binding | adsorption/physisorption/chemisorption energy, binding energy, E_ads, E_ad, E_b, E_bind, 흡착 에너지, 결합 에너지 |
+| interaction | interaction energy, E_int, 상호작용 에너지 |
+| deformation | deformation/distortion/strain energy, E_def, 변형 에너지 |
+| gap | band gap, HOMO–LUMO gap, E_g, 밴드 갭, 에너지 갭 |
+| Fermi level | Fermi level/energy, E_F, 페르미 준위 |
+| total energy | total energy, 전체 에너지, 총 에너지 |
+| free energy, enthalpy | free energy, Gibbs, ΔG, ΔH, enthalpy, 자유 에너지, 깁스, 엔탈피 |
+| other | barrier, activation, formation, reaction, dissociation, cohesive, surface energy, 장벽, 활성화, 형성·반응·해리 에너지 |
 
-- `relative energy`, `energy difference`처럼 종류가 없는 말은 이름 없이 숫자만 대조한다.
-- 값에 이름을 붙이는 순서: 값 바로 뒤 괄호(`−0.227 eV (E_int)`) → 값 뒤의 설명(`… is the interaction energy`, `…는 흡착 에너지이다`) → 값 바로 앞의 이름 → 값이 있는 마디의 주어 → 앞 마디들 → 문장 전체. 삽입구(`, which …,`, `unlike X`, `X와 달리`, 괄호)는 건너뛴다.
-- 한국어는 `은/는`으로 표시된 주제를 마디의 주어로 보고, `-고`, `-며`, `-지만`, `-는데`, `-면서` 등에서 마디를 나눈다.
-- `respectively`, `각각`으로 나열하면 이름과 값을 차례로 짝짓는다. 개수가 다르면 모두 "확인 필요".
-- 한 문장에 이름이 여럿이라 어느 값의 이름인지 정할 수 없으면 "확인 필요".
-- 이름과 장부 종류가 다르다고 늘 "이름 틀림"은 아니다.
-  - 그 밖 이름(barrier 등)은 `relative`·`other` 차이값과 맞으면 일치, 흡착·상호작용·변형 값과 맞으면 확인 필요(`… 본문은 다른 이름(장벽·형성·반응 등)으로 부름. 같은 물리량인지 확인`), 전체 에너지·갭·페르미 준위와만 맞으면 근거 없음(`본문의 물리량(장벽·형성·반응 에너지 등)은 장부에 없다. 숫자만 …와 같다`)이다. 이때 "근거 없음"은 숫자가 장부에 없다는 뜻이 아니라 그 물리량이 장부에 없다는 뜻이다.
-  - 흡착·상호작용·변형 이름이 `relative`·`other` 차이값과 맞으면 확인 필요다(`… 검사하지 못했다. 맞으면 derive 의 --kind 를 바꿔 다시 만든다`).
+- Words without a kind (`relative energy`, `energy difference`) give no name; the number alone is compared.
+- A name is attached in this order: parentheses right after the value (`−0.227 eV (E_int)`) → a description after the value (`… is the interaction energy`) → a name directly before the value → the subject of the clause holding the value → earlier clauses → the whole sentence. Parenthetical inserts (`, which …,`, `unlike X`, brackets) are skipped.
+- In Korean, the topic marked with `은/는` is the subject of the clause, and clauses break at `-고`, `-며`, `-지만`, `-는데`, `-면서` and similar endings.
+- `respectively` / `각각` pair names and values in order; if the counts differ, every value gets "check".
+- If several names in a sentence make the value's name ambiguous, the value gets "check".
+- A name that differs from the ledger kind is not always a wrong name.
+  - An "other" name (barrier, formation …) gives match against a `relative` or `other` derived value, "check" against an adsorption, binding, interaction or deformation value (`… 본문은 다른 이름(장벽·형성·반응 등)으로 부름. 같은 물리량인지 확인`, "the text calls it by another name; check it is the same quantity"), and "no evidence" when the number matches only a total energy, gap or Fermi level (`본문의 물리량(장벽·형성·반응 에너지 등)은 장부에 없다. 숫자만 …와 같다`, "the quantity named in the text is not in the ledger; only the number equals …").
+  - An adsorption, binding, interaction or deformation name that matches a `relative` or `other` derived value gives "check", with advice to rebuild it with the right `--kind` (`… 맞으면 derive 의 --kind 를 바꿔 다시 만든다`).
 
-### 10.7 판정과 할 일
+### 10.7 Verdicts and what to do
 
-판정은 이 우선순위로 정렬된다. 위의 네 가지가 고쳐야 할 것이다.
+Verdicts are sorted in this priority order. The first four must be fixed. The "What to do" column is what the agent does ([`SKILL.md`](SKILL.md)).
 
-| 판정 | 뜻 | 할 일 |
+| Verdict (output) | English | Meaning | What to do |
+|---|---|---|---|
+| **사용 불가 값** | unusable value | matches only unusable ledger values (unconverged or unfinished runs, or values derived from them) | delete it or replace it with the converged value |
+| **이름 틀림** | wrong name | the value matches but the text calls it a different quantity (not every different name gives this; see [§10.6](#106-names)) | fix the term, or run the missing reference calculation; the agent asks the user which |
+| **불일치** | mismatch | sign, last digit or unit differs | decide from context whether it is the sign, rounding or the unit. In a sentence that only states a magnitude ("bound by 0.227 eV"), the sign is not a problem |
+| **근거 없음** | no evidence | no such value in the ledger, or the quantity the text names is not in the ledger even though the number equals a ledger value ([§10.6](#106-names)) | find the run it came from (the agent asks the user where it came from); never substitute a similar value |
+| 확인 필요 | check | too few digits, several candidates, a divided value, or also equal to an unusable value; also a value matching ledger values whose own status is check (its name is then not tested), and an unnamed value matching only a Fermi level or gap | open the candidate runs and decide which it is |
+| 문헌값 | literature value | someone else's value with a citation | check it in the cited paper |
+| 일치 | match | matches a usable value under the right name | leave it. A matching number does not by itself make the claim right |
+
+### 10.8 Cited values
+
+- Citations recognised: `\cite{…}`, `[12]`, `[1–3]`, `[@key]`, superscript numbers (`$^{12}$`, `<sup>12</sup>`).
+- **Cited values are still compared with the ledger first**, so that a misread citation never hides your own value. Every ledger verdict applies to them: unusable value, wrong name, mismatch (sign, last digit or unit), check, match. `A previous study reported -21.9 eV [12].` gives mismatch (`단위가 틀린 듯`: −21.9 is E_int in kJ/mol).
+- Only a value that matches nothing can be a literature value. The citation must sit right after the value, or sit close to it (within about 80 characters after the value with no comparison word, `;` or `:` in between, or within about 60 characters before it, with a verb such as `reported` or `found` between the citation and the value and no comma, `;`, `:` or comparison word between them: `Smith et al. [12] reported -0.24 eV.` counts, `In [12], the authors reported -0.24 eV.` does not) while the sentence contains a word such as `reported`, `previous`, `literature`, `experiment`, `보고`, `문헌`, `선행`, `실험`. The sentence must not contain own-work words such as `our`, `we`, `this work`, `본 연구`, `calculated`. So `A previous study reported -0.24 eV, which agrees with the trend in [12].` is "no evidence" (the citation is not attached to the value), while `… -0.24 eV for the larger basis [12], as reported before.` is a literature value.
+- A value in a comparison (`Our value is weaker than the −0.24 eV [12] …`) is treated as your own; if it then has no evidence, the reason adds that the citation may be the comparison target.
+
+### 10.9 Divided values and free energies
+
+- **A divisor in the unit** (`eV/atom`, `eV per atom`, `eV f.u.⁻¹`, a header `E (eV/atom)`): not compared with the ledger, left as "check".
+- **A divisor before the value** (`interaction energy per molecule`, `원자당 상호작용 에너지`, a row label `per molecule`): a match is lowered to "check", whichever ledger value it matched; other verdicts are kept, with the divisor noted.
+- **Values derived with `--per`.** Derive a divided value with `--per` so that it is in the ledger, but even then it stays "check" when the manuscript writes its divisor (`per molecule`, `eV/atom`, `원자당`), because the divisor is not matched against `--per`; compare such values with the `derive --per` output by hand. A `--per` value gives "match" only when the manuscript writes it without a divisor.
+- `per default`, `per SCF step`, `one molecule per cell`, and `per mole` before a kJ/mol value (`interaction energy per mole of dimer is −21.9 kJ/mol`) are not divisors. Units spelled `kJ per mole`, `kJ per mol` or `kJ/mole` are not read; such lines appear as unread lines.
+- **Free energy or enthalpy**: a value with such a name that matches a derived value is a wrong name, because ledger values are electronic energies without zero-point or thermal corrections. Matching only a total energy gives "check" (it may be the smearing free energy). Negated phrases (`without free-energy corrections`) are not names.
+
+### 10.10 Settings in the text
+
+Methods settings are audited too.
+
+| Setting | Words recognised | Ledger value |
 |---|---|---|
-| **사용 불가 값** | 장부의 쓸 수 없는 값(미수렴·미완료 계산, 그런 계산으로 만든 차이값)과만 맞는다 | 지우거나 수렴한 뒤의 값으로 바꾼다 |
-| **이름 틀림** | 값은 맞지만 원고가 다른 물리량으로 부른다 | 용어를 고칠지, 빠진 기준 계산을 더 할지 정한다(에이전트는 어느 용어를 쓸지, 빠진 기준 계산을 돌릴지 사용자에게 묻는다) |
-| **불일치** | 부호, 마지막 자리, 단위 가운데 하나가 다르다 | 부호·반올림·단위 가운데 무엇인지 문맥을 읽고 판단해 고친다. 크기만 말한 문장이면 부호는 문제가 아니다 |
-| **근거 없음** | 장부에 같은 값이 없다(또는 본문이 부른 물리량이 장부에 없다. [10.6절](#106-이름-붙이기)) | 어느 계산에서 왔는지 찾는다(에이전트는 사용자에게 묻는다). 비슷한 값으로 바꿔 넣지 않는다 |
-| 확인 필요 | 자릿수가 적거나, 후보가 여럿이거나, 나눈 값이거나, 쓸 수 없는 계산과도 같은 값. 또 장부에서 사용 가능한 값과는 맞지 않고 "확인 필요" 상태인 값과 맞는 값(이때는 이름도 검사하지 않는다), 이름 없이 페르미 준위·갭과만 맞는 값 | 후보 계산을 열어 어느 쪽인지 정한다 |
-| 문헌값 | 인용이 붙은 남의 값 | 인용한 논문에서 확인한다 |
-| 일치 | 장부의 쓸 수 있는 값과 맞고 이름도 맞다 | 그대로 둔다. 다만 숫자가 같다고 주장까지 맞는 것은 아니다 |
+| cutoff | cutoff, CUTOFF, REL_CUTOFF, density cutoff, ecutwfc, ecutrho, plane-wave cutoff, ENCUT, 컷오프, 상대 컷오프 | CP2K cutoff and rel_cutoff, QE ecutwfc and ecutrho (compared in Ry) |
+| SCF threshold | threshold, criterion, tolerance, EPS_SCF, conv_thr, 수렴 기준 | QE conv_thr (Ry), CP2K EPS_SCF (Ha → Ry) |
+| smearing | smearing, broadening, degauss, 스미어링 | QE smearing width (Ry), CP2K electronic temperature (as kT) |
+| Hubbard U | U, Hubbard (element from the same sentence: `U(Fe) =`, `U_Fe`, `for Fe`) | U per element (eV) |
 
-### 10.8 인용한 값
-
-- `\cite{…}`, `[12]`, `[1–3]`, `[@key]`, 위첨자 번호(`$^{12}$`, `<sup>12</sup>`)를 인용으로 알아본다.
-- **인용이 붙어 있어도 장부와 먼저 대조한다.** 인용을 잘못 읽어 본인 값을 놓치는 일을 막기 위해서다. 장부와 대조한 판정(사용 불가 값, 이름 틀림, 불일치(부호·끝자리·단위), 확인 필요, 일치)이 그대로 나온다. 그래서 본인 값과 가까운 진짜 문헌값(부호만 반대, 끝자리 하나 차이, 단위만 다른 값)은 "불일치"로 나오고 `--strict`에 걸린다. 예: `A previous study reported -21.9 eV [12].`는 불일치(`단위가 틀린 듯`: −21.9는 kJ/mol로 쓴 E_int)다.
-- 장부 값과 같지도, 부호만 반대이지도, 끝자리만 다르지도, 단위만 틀리지도 않을 때만 "문헌값"이 될 수 있다. 인용이 값 바로 뒤에 붙어 있거나, 인용이 값 가까이 있으면서 문장에 `reported`, `previous`, `literature`, `experiment`, `보고`, `문헌`, `선행`, `실험` 같은 말이 있어야 한다. "가까이"는 인용이 값 뒤 80자 안에 있고 사이에 비교하는 말·`;`·`:`이 없거나, 인용이 값 앞 60자 안에 있고 인용과 값 사이에 `reported`·`found` 같은 동사가 있다(사이에 쉼표·`;`·`:`·비교하는 말이 없음)는 뜻이다(`Smith et al. [12] reported -0.24 eV.`). 신호 말은 값의 마디가 아니라 문장 전체에서 찾는다. 그래서 `The dimer is bound by -0.24 eV for the larger basis [12], as reported before.`는 문헌값이다. 그리고 문장에 `our`, `we`, `this work`, `본 연구`, `calculated` 같은 본인 작업의 말이 없어야 한다.
-- 그래서 `A previous study reported -0.24 eV, which agrees with the trend in [12].`처럼 값과 인용 사이에 비교하는 말(`agrees`)이 끼거나 `;`·`:`로 끊기면 "근거 없음"(`장부에 없음. 인용이 값에 바로 붙어 있지 않아 본인 값으로 보고 대조했다(인용은 비교 대상일 수 있음)`)이다.
-- `Our value is weaker than the −0.24 eV [12] …`처럼 비교하는 문장의 값은 본인 값으로 보고 대조한다. 그 결과가 "근거 없음"이면 인용이 비교 대상일 수 있다는 말을 덧붙인다.
-
-### 10.9 나눈 값과 자유 에너지
-
-- **단위에 나눈 기준이 붙은 값**(`eV/atom`, `eV per atom`, `eV f.u.⁻¹`, 머리 `E (eV/atom)`)은 장부와 대조하지 않고 "확인 필요"로 둔다.
-- **값 앞에 나눈 기준이 있는 문장**(`interaction energy per molecule`, `원자당 상호작용 에너지`, 행 이름 `per molecule`)에서는 장부의 어느 값과 맞든 "일치"를 "확인 필요"로 낮춘다. 다른 판정은 그대로 두고 이유에 `(값 앞에 나눈 기준도 있다: …)`를 붙인다.
-- `derive --per`로 만든 나눈 값도 원고에 나눈 기준(`per molecule`, `eV/atom`, `원자당`)을 함께 쓰면 "확인 필요"로 남는다. 도구가 원고의 기준과 장부의 `--per`를 맞춰 보지 않으므로, 이 값은 `derive --per` 결과와 직접 대조한다. 나눈 기준 없이 값만 쓰면(`The interaction energy is -0.1136 eV.`) `--per` 값과 "일치"할 수 있다.
-- `per default`, `per SCF step`, `one molecule per cell`, kJ/mol 값 앞의 `per mole`(`interaction energy per mole of dimer is −21.9 kJ/mol`) 같은 말은 나눈 기준으로 보지 않는다. `−21.9 kJ per mole`, `kJ/mole`처럼 쓴 단위는 읽지 못해 "읽지 못한 줄"로 나온다.
-- **자유 에너지·엔탈피**라고 부른 값이 장부의 차이값과 맞으면 "이름 틀림"이다. 장부 값은 영점·열 보정이 없는 전자 에너지다. 전체 에너지와만 맞으면 스미어링의 자유 에너지일 수 있어 "확인 필요"다. `without free-energy corrections`처럼 부정한 말은 이름으로 보지 않는다.
-
-### 10.10 설정값 대조
-
-에너지뿐 아니라 Methods의 설정값도 대조한다.
-
-| 설정 | 알아보는 말 | 장부 값 |
-|---|---|---|
-| 컷오프 | cutoff, CUTOFF, REL_CUTOFF, density cutoff, ecutwfc, ecutrho, plane-wave cutoff, ENCUT, 컷오프, 상대 컷오프 | CP2K cutoff·rel_cutoff, QE ecutwfc·ecutrho(Ry로 바꿔 비교) |
-| SCF 수렴 기준 | threshold, criterion, tolerance, EPS_SCF, conv_thr, 수렴 기준 | QE conv_thr(Ry), CP2K EPS_SCF(Ha → Ry) |
-| 스미어링 | smearing, broadening, degauss, 스미어링 | QE 스미어링 폭(Ry), CP2K 전자 온도(kT로 바꿈) |
-| Hubbard U | U, Hubbard(원소는 같은 문장에서: `U(Fe) =`, `U_Fe`, `for Fe`) | 원소별 U(eV) |
-
-- 컷오프가 하트리 값을 Ry로 적은 것으로 보이면 알린다. 예제 장부(400 Ry)에 `A cutoff of 200 Ry was used.`를 대조한 결과:
+- A cutoff that looks like the Hartree value written as Ry is flagged. `A cutoff of 200 Ry was used.` against the example ledger (400 Ry):
 
   ```text
   | 불일치 | methods.md:1 | 200 Ry | 출력의 a.u.(Hartree) 값을 Ry로 적은 것으로 보임. 실제 400 Ry: cutoff (r1 외 5개) |
   ```
 
-- 상대 컷오프라고 썼는데 장부의 컷오프 값이면, 장부에 상대 컷오프 값이 있을 때 불일치로 알린다. 장부에 상대 컷오프가 없으면(예제 장부처럼) "확인 필요"(`본문과 다른 종류의 컷오프와 같은 값: …`)다. 밀도·파동함수 컷오프(ecutrho·ecutwfc)나 CP2K `CUTOFF`라고 쓴 값이 장부의 다른 종류 컷오프와 같을 때도 같다.
-- 스미어링은 에너지 단위(eV, Ry 등)로 쓴 값만 대조한다. `300 K`처럼 온도로 쓴 전자 온도는 읽지 않고 "읽지 못한 줄"에도 나오지 않으니 직접 확인한다.
-- U를 원소와 바꿔 적으면(`U(Fe, Co) = 3, 5 eV`인데 장부는 Fe 5, Co 3) 불일치로 알린다.
-- 구조 최적화의 힘·에너지 기준은 대조하지 않고 입력에서 확인하라고 알린다.
-- 장부에 같은 종류의 설정 값이 여럿이거나 쓸 수 없는 계산에만 있으면 "확인 필요"다.
+  ("mismatch: looks like the Hartree value of the output written as Ry; actual 400 Ry: cutoff (r1 and 5 more)")
+- A relative cutoff that equals the ledger's cutoff is a mismatch when the ledger records a relative cutoff; if it records none (as in the example ledger) it is "check" (`본문과 다른 종류의 컷오프와 같은 값: …`, "equal to a different kind of cutoff than the text names"). The same rule holds whenever the text names one kind of cutoff (relative, density, wavefunction, CP2K `CUTOFF`) and the value equals another kind in the ledger.
+- Smearing is audited only when written in an energy unit (eV, Ry …). An electronic temperature written in kelvin (`300 K`) is not read and not listed as an unread line; check it by hand.
+- U values swapped between elements (`U(Fe, Co) = 3, 5 eV` with Fe 5, Co 3 in the ledger) are mismatches.
+- Force and energy criteria of geometry optimisations are not audited; the output says to check the input.
+- Several ledger values of the same setting, or a value found only in unusable runs, give "check".
 
-### 10.11 읽지 못한 줄과 포함 파일
+### 10.11 Unread lines and include files
 
 ```text
 **에너지 단위가 있지만 일부 숫자를 읽지 못한 줄(직접 확인):** paper.md:31, paper.md:44
 ```
 
-에너지 단위가 있는데 숫자와 짝짓지 못한 줄, 단위를 빌리지 못한 에너지 같은 소수, 열에 맞지 않는 표 행이 여기에 나온다. 읽지 못한 숫자를 조용히 넘기지 않으려는 장치라서 `All energies are given in eV.` 같은 문장도 여기에 나온다. 양의 지수(`1.2e3 eV`)와 `kJ/mole`·`kJ per mole`로 쓴 값도 여기에 나온다. 다만 에너지로 보이지 않는 단위 없는 숫자와 온도로 쓴 전자 온도(`300 K`)는 여기에도 나오지 않는다([13장](#13-한계)). 이 줄들은 직접 본다.
+("Lines with an energy unit where some numbers could not be read (check by hand).") Listed here: energy units not attached to a read number, energy-like decimals that could not borrow a unit, and table rows that fit no column layout. This keeps unread numbers from passing silently, so a sentence such as `All energies are given in eV.` also appears. Positive exponents (`1.2e3 eV`) and values written `kJ/mole` or `kJ per mole` are listed here too. Unit-less numbers that do not look like energies and electronic temperatures written in kelvin (`300 K`) are not listed even here ([§13](#13-limitations)). Check these lines by hand.
 
-### 10.12 출력 형식, `--strict`, JSON
+### 10.12 Output, `--strict`, JSON
 
-표준 출력 순서:
+Standard output, in order:
 
-1. 판정표 `| 판정 | 위치 | 값 | 근거·이유 |`(판정 우선순위 → 파일 → 행 순서). 값이 하나도 없으면 `에너지 단위가 붙은 값을 찾지 못했다.`
-2. 요약 `값 N개: 사용 불가 값 1, 이름 틀림 2, …`
-3. (있으면) 읽지 못한 줄
-4. (있으면) 읽지 않은 포함 파일
-5. (있으면) 인코딩을 짐작했거나 글자가 깨진 원고
-6. `검사하지 않은 것: 그림 속 숫자, 길이·각도·전하, 글로 쓴 주장. …`
+1. The verdict table `| 판정 | 위치 | 값 | 근거·이유 |` (verdict | location | value | evidence), sorted by verdict priority, file, line. With no values: `에너지 단위가 붙은 값을 찾지 못했다.` ("no values with an energy unit were found").
+2. The summary `값 N개: …` ("N values: …").
+3. Unread lines, if any.
+4. Unread include files, if any.
+5. Manuscripts whose encoding was guessed or that have broken characters, if any.
+6. The footer `검사하지 않은 것: …` ("not checked: …").
 
-`--strict`: 읽지 못한 줄, 읽지 않은 포함 파일, 인코딩을 짐작했거나 글자가 깨진 원고, 또는 사용 불가 값·이름 틀림·불일치·근거 없음이 하나라도 있으면 종료 코드 1. 확인 필요·문헌값·일치만 있으면 0. a.u. 값은 맞는 값이 없어도 "확인 필요"가 되므로([10.4절](#104-어떤-숫자를-읽는가)) `--strict`에 걸리지 않는다. 값을 하나도 찾지 못한 원고도 0으로 끝난다(문서 파일과 NUL 바이트가 든 파일은 그 전에 멈춘다).
+`--strict` exits 1 if there is any unread line, any unread include file, any manuscript whose encoding was guessed or that has broken characters, or any unusable value, wrong name, mismatch or no-evidence verdict. Check, literature value and match alone exit 0. An a.u. value that would be "no evidence" or "mismatch" is turned into "check" ([§10.4](#104-which-numbers-are-read)), so a wrong a.u. number never fails `--strict`. A manuscript in which no value was found also exits 0 (document files and files with NUL bytes stop before that).
 
 ```bash
-python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || echo "고칠 것이 있다"
+python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || echo "something to fix"
 ```
 
-`-o audit.json`은 판정마다 이 키를 가진 JSON 배열을 쓴다.
+`-o audit.json` writes a JSON array with one object per value:
 
 ```json
 {
@@ -1148,209 +1169,380 @@ python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || ec
 }
 ```
 
-`file`은 명령줄에 적은 경로, `context`는 그 숫자가 있는 문장(앞 200자, 인용은 `«CITE»`)이다. 표의 칸이면 `행 이름 | 열 머리 | 칸`이다.
+`file` is the path as given on the command line; `context` is the sentence holding the number (first 200 characters, citations shown as `«CITE»`), or `row label | header | cell` for a table cell.
 
 ---
 
-## 11. 안전하게 판정하는 원칙
+## 11. Conservative by design
 
-이 도구가 내는 "일치"는 원고를 믿어도 된다는 근거로 쓰인다. 그래서 틀린 값을 "일치"로 내는 것을 가장 나쁜 실패로 보고 설계했다.
+A "match" from this tool is taken as permission to trust the manuscript, so calling a wrong value a match is treated as the worst failure.
 
-- **애매하면 확인 필요.** 자릿수가 적거나, 종류나 값이 다른 후보가 여럿이거나, 이름 둘을 한 주어로 묶어 썼거나(`The binding and interaction energies are …`, `상호작용 에너지와 결합 에너지는 …`), 나눈 값이면 "일치"로 단정하지 않는다. 다만 유효숫자가 하나뿐인 값도 이름이 다르면 "이름 틀림", 쓸 수 없는 값과만 맞으면 "사용 불가 값"이 나온다([10.5절](#105-장부와-맞추는-방법)). 또 `X or Y is V`, `X (Y) is V`, `X, i.e. Y, is V`, `the X energy and the Y energy are V`처럼 이름 하나를 놓쳐 한 이름으로만 판정하는 꼴이 있다([13장](#13-한계)).
-- **읽지 못한 것은 알린다.** 단위가 있는데 숫자를 읽지 못한 줄, 에너지로 보이는 단위 없는 소수, 넘기지 않은 포함 파일은 조용히 넘기지 않는다. 다만 에너지로 보이지 않는 단위 없는 숫자는 놓칠 수 있다([13장](#13-한계)).
-- **장부 먼저.** 인용이 붙은 값도 장부와 먼저 대조한다.
-- **원본만 믿는다.** 장부의 모든 계산에 출력 파일과 에너지 줄 번호가, 차이값에는 식이 붙어 있다. 장부를 만든 뒤 출력이 바뀌거나 없어지면 경고한다. 옮긴 출력은 내용이 같을 때만 옛 계산으로 잇는다([8.5절](#85-장부를-만든-뒤-바뀐-파일)).
-- **읽기 전용.** 출력과 원고는 열기만 한다. 쓰는 파일은 장부와 `audit -o` 결과뿐이고, 장부는 원자적으로 바꾼다.
-- **네트워크 없음.** 표준 라이브러리만 쓰고 외부 프로그램을 실행하지 않는다.
+- **When in doubt, check.** Values with fewer than two significant digits, several candidates of different kinds or values, or a divisor never give "match", and neither does a subject that joins two names into one (`the interaction and binding energies are …`, `상호작용 에너지와 흡착 에너지는 모두 …`); a matching value then gets "check". This is about "match" only: a one-digit value can still get "wrong name" or "unusable value" ([§10.5](#105-matching-against-the-ledger)). And some ways of giving a second name are missed, so the value is judged by one name only (`X or Y is V`, `X (Y) is V`, `X, i.e. Y, is V`, `the X energy and the Y energy are V`; see [§13](#13-limitations)).
+- **Unread is reported where it can be detected.** Lines with an energy unit whose numbers could not be read, energy-like unit-less decimals and include files not passed are listed, not skipped. A unit-less number that does not look like an energy can still be missed ([§13](#13-limitations)).
+- **Ledger first.** Cited values are compared with the ledger too.
+- **Only the outputs count.** Every run carries its output file and the line of its energy, and every derived value its formula. Outputs changed or deleted after the scan trigger a warning; a moved output is linked to its old run only when its content is unchanged ([§8.5](#85-outputs-changed-after-scanning)).
+- **Read-only.** Outputs and manuscripts are only opened. The only files written are the ledger and the `audit -o` result, and the ledger is replaced atomically.
+- **No network.** Standard library only; no external programs are run.
 
 ---
 
-## 12. 검증
+## 12. Validation
 
-| 항목 | 내용 |
+| Item | Details |
 |---|---|
-| 자동 시험 | `tests/`의 273개. 합성 CP2K·QE 출력과 원고로 scan, derive, settings, audit의 판정을 확인한다. macOS의 Python 3.9, 3.11, 3.12, 3.14에서 통과했고, GitHub Actions가 Linux와 macOS에서 다시 돌린다 |
-| CP2K 실제 출력 | CP2K 2025.2, 2026.2의 실제 연구 계산 출력 72개(PRINT_LEVEL LOW, UKS, BSSE, 중단된 실행 포함)로 시험했다. 수렴 판정이 다른 방법으로 센 결과와 모두 같았다. 이 출력은 공개하지 않는다 |
-| QE 공식 출력 | Quantum ESPRESSO 공식 test-suite의 pw.x 기준 출력 108개(6.1~7.5)로 시험했다. U·전하·셀·고정 원자를 입력 파일과 대조했고, 실패하도록 고친 출력 8개를 모두 "사용 불가"로 판정했다. 이 출력은 GPL이라 저장소에 넣지 않았다 |
-| 원고 대조 | 판정 규칙을 고칠 때마다 손으로 쓴 문장 묶음과 자동으로 만든 영어·한국어 문장 수만 개로 고치기 전후 판정을 비교해, 판정이 덜 안전한 쪽(예: 확인 필요 → 일치)으로 바뀐 경우가 없는지 확인했다. 독립 검토를 여러 차례 돌려 찾은 문제를 고쳤다 |
-| 예제 | GitHub Actions가 [`examples/water-dimer`](examples/water-dimer)를 이 README의 순서대로 돌려 요약 줄이 README와 같은지 확인한다 |
-| 속도 | Apple M4에서 예제 scan 0.1초, 8000줄 원고 audit 약 0.5~1초, 15 MB(19만 줄) CP2K 출력 scan 약 0.5초 |
+| Automated tests | 273 tests in `tests/`, building synthetic CP2K and QE outputs and manuscripts to check scan, derive, settings and audit. They pass on macOS with Python 3.9, 3.11, 3.12 and 3.14, and GitHub Actions reruns them on Linux and macOS |
+| Real CP2K outputs | 72 outputs of real research calculations with CP2K 2025.2 and 2026.2 (including PRINT_LEVEL LOW, UKS, BSSE and interrupted runs). The convergence verdicts agreed with an independent count in every case. These outputs are not published |
+| Official QE outputs | The 108 pw.x benchmark outputs (versions 6.1–7.5) of the official Quantum ESPRESSO test-suite. U, charge, cell and fixed atoms were cross-checked against the inputs; all 8 outputs edited to fail were judged unusable. These outputs are GPL and are not included |
+| Manuscript audit | Every change to the audit rules was compared before and after on hand-written sentence sets and tens of thousands of generated English and Korean sentences, checking that no verdict moved towards the less safe side (e.g. check → match). Several rounds of independent review found problems that were then fixed |
+| Example | GitHub Actions runs [`examples/water-dimer`](examples/water-dimer) in the order of this README and checks that the summary lines match |
+| Speed | On an Apple M4: example scan 0.1 s, audit of an 8000-line manuscript about 0.5–1 s, scan of a 15 MB (190,000-line) CP2K output about 0.5 s |
 
-"사용 가능"과 "일치"는 숫자와 문구를 기계적으로 확인한 결과다. 실제 원고에 쓰기 전에는 중요한 값을 원본 출력과 한 번 더 대조한다.
-
----
-
-## 13. 한계
-
-아직 고치지 못한 문제의 자세한 내용은 [`references/known-issues.md`](references/known-issues.md)(2026-12-22 기준)에 있다. 아래에는 거기 없는 한계도 함께 적었다. 자주 부딪힐 만한 것:
-
-**프로그램과 계산 종류**
-
-- CP2K와 QE pw.x만 읽는다. VASP, Gaussian, ORCA, QE의 다른 프로그램(ph.x, projwfc.x 등)은 읽지 못한다.
-- MD, NEB, TDDFT, 진동 분석은 자동 판정하지 않는다.
-- CP2K의 스핀(RKS/UKS)과 다중도는 읽지만 `derive`에서 비교하지 않는다. 다중도가 다른 계산끼리 빼도 경고하지 않는다.
-- QE의 V 값(DFT+U+V), 오비탈별 U, 마지막 자기 모멘트, Environ 용매는 읽지 않는다.
-- 셀은 길이만 비교하고 각도는 비교하지 않는다.
-- CP2K 출력에 전하 줄이 없는 계산이 섞이면 전하 균형 검사를 건너뛴다.
-- 고정 원자는 개수만 비교한다.
-
-**원고 대조**
-
-- 그림 속 숫자, 길이·각도·전하, 말로 쓴 주장은 보지 않는다.
-- 머리가 두 줄이거나 `\multicolumn`으로 합친 표는 열이 어긋날 수 있다. `tblr`, `tabu` 표는 읽지 못한다.
-- 단위가 어디에도 없는 표의 숫자와 `ΔE = 0.95`처럼 문장에 단위가 전혀 없는 값은 조용히 건너뛴다.
-- 단위가 있는 문장이라도 단위 없는 숫자는 에너지로 보일 때만 "읽지 못한 줄"에 올린다. `The interaction energy, -0.25, is 0.02 eV below the binding energy.`의 `-0.25`처럼 조용히 놓치는 꼴이 있다.
-- 원고 인코딩은 BOM, UTF-8, CP949 차례로 짐작한다. 다른 인코딩(Latin-1, Shift-JIS, GBK 등)의 원고가 ASCII 글자를 먹지 않고 CP949로 읽히면 글자가 틀린 채 대조한다. 거꾸로 드문 한글 음절이 많은 CP949 원고는 짐작하지 못하고 UTF-8로 바꿔 읽는다. 어느 쪽이든 알림이 나오고 `--strict`는 1로 끝나니, 알림을 보면 `--encoding`으로 지정한다.
-- 부등호(`<`, `≈`)는 등호처럼 대조한다.
-- 다른 문장에 적은 나눈 기준(`All energies are per atom.`)은 놓친다.
-- 양의 지수는 값으로 읽지 않는다. `1.2e3`, `1.2E3`, `\num{1.2e3}`, `\SI{1.2e3}{\electronvolt}`, `1.2×10³`은 "읽지 못한 줄"에 오르고, `1.2e+3`, `1.2 × 10^3`은 "확인 필요"로 나온다(값 칸에는 지수 `3`이 찍힌다).
-- 소수점 쉼표는 쉼표 앞이 0으로 시작하지 않는 한~세 자리이고 뒤가 세 자리이면 천 단위로 잘못 읽고(`1,227 eV`는 1227 eV, `10,227 eV`는 10227 eV, 대개 "근거 없음"), `0,227` 같은 그 밖의 쉼표만 "확인 필요"로 둔다([10.4절](#104-어떤-숫자를-읽는가)).
-- a.u. 값은 맞는 값이 없어도 "근거 없음"·"불일치"가 아니라 "확인 필요"가 되므로 `--strict`에 걸리지 않는다.
-- 온도로 쓴 전자 온도(`300 K`)는 읽지 않고 "읽지 못한 줄"에도 나오지 않는다.
-- `in eV`처럼 숫자 없는 단위만 있는 문장도 "읽지 못한 줄"로 나온다.
-- 판정표의 `위치`는 파일 이름만 보여 주므로 다른 폴더의 같은 이름 원고를 함께 넘기면 구분되지 않는다(JSON에는 명령줄에 적은 경로가 그대로 남는다).
-- 이름 규칙은 사람이 쓴 문장을 완벽히 읽지 못한다. 애매하면 "확인 필요"로 두도록 맞췄지만, 드물게 이름을 잘못 붙일 수 있다. 특히 `The interaction energy or binding energy is -0.227 eV.`, `The interaction (binding) energy is -0.227 eV.`, `The interaction energy, i.e. the binding energy, is -0.227 eV.`처럼 `X or Y is V`, `X (Y) is V`, `X, i.e. Y, is V` 꼴로 둘째 이름을 붙이면 둘째 이름을 놓쳐 "일치"가 나온다(`The interaction/binding energy is -0.227 eV.`는 "이름 틀림"). `The binding energy and interaction energy are -0.227 eV.`처럼 이름마다 energy를 붙여 and로 이은 꼴은 값에 가까운 이름만 보고 판정한다. 그 이름이 맞으면 "일치", 틀리면 "이름 틀림"이다(`The binding and interaction energies are …`처럼 머리말을 함께 쓰면 "확인 필요").
-
-**사용**
-
-- 차이값을 지우는 명령이 없다([15장](#15-자주-묻는-질문)).
-- 폴더를 scan할 때 이름이 `.`으로 시작하는 파일은 건너뛰지만 숨은 폴더 안의 파일은 읽는다.
-- 폴더를 scan할 때 심볼릭 링크인 하위 폴더도 따라 들어간다. 큰 폴더(홈 폴더 등)를 가리키는 링크가 있으면 그 아래를 모두 훑는다. 출력 이름이 아닌 대상 없는 링크도 모두 알리므로, 클러스터에서 옮긴 기저·퍼텐셜 링크가 많으면 그 목록이 길고 폴더 링크가 그 뒤에 묻힐 수 있다.
-- 장부는 출력의 절대 경로를 적는다. 옮긴 출력은 내용(크기, 실행마다 시작 시각·에너지·시작 구조)이 같고 짝이 하나로 정해질 때만 옛 ID로 잇는다. 옮기면서 바뀌었거나, 복사해서 옛 파일이 남았거나, 같은 내용의 파일이 여럿인데 이름·폴더로 가릴 수 없으면 새 ID가 붙으니 새 ID로 다시 derive한다([8.5절](#85-장부를-만든-뒤-바뀐-파일)).
+"Usable" and "match" are mechanical checks of numbers and messages. Before submission, compare important values with the original outputs once more.
 
 ---
 
-## 14. 문제 해결
+## 13. Limitations
 
-| 증상 | 원인과 해결 |
+Detailed notes on open problems are in [`references/known-issues.md`](references/known-issues.md) (Korean, as of 2026-12-22). The list below, which also includes limits not described there, covers the ones you are most likely to meet:
+
+**Programs and run types**
+
+- Only CP2K and QE pw.x. Not VASP, Gaussian, ORCA, or other QE programs (ph.x, projwfc.x …).
+- MD, NEB, TDDFT and vibrational analysis are not judged automatically.
+- CP2K spin (RKS/UKS) and multiplicity are read but not compared by `derive`; subtracting runs of different multiplicity gives no warning.
+- QE DFT+U+V V values, orbital-resolved U, final magnetic moments and Environ solvation are not read.
+- Only cell lengths are compared, not angles.
+- If a CP2K output has no charge line, the charge balance check is skipped.
+- Fixed atoms are compared by count only.
+
+**Manuscript audit**
+
+- Numbers in figures, lengths, angles, charges and claims in words are not checked.
+- Two-row headers and `\multicolumn` can shift table columns; `tblr` and `tabu` tables are not read.
+- Numbers in tables with no unit anywhere, and values such as `ΔE = 0.95` in a sentence with no unit at all, are skipped silently.
+- In a sentence that has a unit, a unit-less number is reported only when it looks like an energy. Others are skipped silently (the −0.25 in `The interaction energy, -0.25, is 0.02 eV below the binding energy.`).
+- Inequalities (`<`, `≈`) are compared as equalities.
+- A divisor stated in another sentence (`All energies are per atom.`) is missed.
+- Positive exponents are not read: `1.2e3`, `1.2E3`, `\num{1.2e3}`, `\SI{1.2e3}{…}` and `1.2×10³` are listed as unread lines, while `1.2e+3` and `1.2 × 10^3` give "check" with the exponent shown as the value. A decimal comma is misread as a thousands separator when the part before it is one to three digits not starting with 0 and exactly three digits follow (`1,227 eV` → 1227 eV, `10,227 eV` → 10227 eV, usually "no evidence"); other decimal commas (`0,227`) are left as "check" ([§10.4](#104-which-numbers-are-read)).
+- An a.u. value that would be "no evidence" or "mismatch" is left as "check" (it may not be an energy), so a wrong a.u. number does not fail `--strict`.
+- Smearing written as a temperature (`300 K`) is not read and not listed.
+- The manuscript encoding is guessed in the order BOM, UTF-8, CP949. A manuscript in another encoding (Latin-1, Shift-JIS, GBK …) that decodes as CP949 without swallowing ASCII characters is audited with wrong characters; conversely a CP949 manuscript with many rare Hangul syllables is not recognised and is read as UTF-8 with replacements. Either way the notice appears and `--strict` exits 1, so when you see it, give `--encoding`.
+- A sentence with a unit but no number (`in eV`) is listed as an unread line.
+- The location column shows only the file name, so two manuscripts with the same name in different folders cannot be told apart there (the JSON keeps each path as given on the command line).
+- The naming rules cannot read every human sentence. They lean to "check" when unsure, but a wrong name can occasionally slip through. Known forms where a second name is missed and the value is judged by one name only: `X or Y is V`, `X (Y) is V`, `X, i.e. Y, is V` (each judged as X), and `the X energy and the Y energy are V` (judged by the name nearer the value). `The interaction energy or binding energy is -0.227 eV.` is a match for E_int, while `The interaction/binding energy is …` and `The interaction and binding energies are …` are caught.
+
+**Use**
+
+- There is no command to delete a derived value ([§15](#15-faq)).
+- Folder scans skip files whose names start with `.` but do read files inside hidden folders. They follow subfolders that are symbolic links, so a link to a large folder (your home folder, say) makes the scan walk all of it. Every link without an output name whose target is missing is listed, so many basis or potential links copied from a cluster make that list long and can bury a folder link.
+- The ledger stores absolute paths. A moved output keeps its old ID only when its content (size and, for every run, start time, energy and starting structure) is unchanged and the match is one to one. If it changed on the way, was copied so the old file remains, or several identical files cannot be told apart by name or folder, it gets a new ID; derive again with the new IDs ([§8.5](#85-outputs-changed-after-scanning)).
+
+---
+
+## 14. Troubleshooting
+
+| Symptom | Cause and fix |
 |---|---|
-| `주의: rN: 장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행(…)` | 출력을 다시 받았거나 계산이 이어서 돌았다. 같은 폴더를 다시 `scan`한다 |
-| `주의: rN: 원본 파일이 없다(…)` | 출력을 지웠거나 옮겼다. 옮겼으면 새 위치를 `scan`한다. 내용이 그대로면 같은 ID가 이어진다([8.5절](#85-장부를-만든-뒤-바뀐-파일)) |
-| `없는 경로: …`, `깨진 링크: …` | scan에 준 경로가 없거나, 가리키는 곳이 없는 링크다. 경로의 오타, 아직 복사하지 않은 파일, 빠진 외장 디스크를 확인한다 |
-| `열지 못한 경로: … (…)`, `일반 파일이 아니다: …` | scan에 준 경로를 권한 때문에 열지 못하거나, FIFO·장치·`<(…)` 같은 일반 파일이 아니다. 읽기 권한을 받거나 출력을 파일로 저장해 넘긴다 |
-| `주의: rN: 원본 파일을 열지 못한다(…)` | 출력은 있지만 권한 때문에 확인하지 못했다. 권한이 돌아오면 다음 명령이 표시를 거둔다 |
-| `주의: rN: 원본 파일이 다시 있다. scan 을 다시 실행(…)` | 옛 버전이 남긴 `원본 파일이 없다` 표시라 원래 상태를 모른다. 그 폴더를 다시 `scan`한다 |
-| `주의: rN: 원본 파일이 다시 있다(…)` | 없어졌던 출력이 돌아와 표시를 거두고 원래 상태로 되돌렸다. 문제가 아니다 |
-| `rN: …에 다른 계산(옛 …의 출력)이 들어와 이 실행은 장부에서 빠진다` | 장부에 있던 경로에, 없어진 다른 출력과 꼭 같은 파일이 들어왔다(옛 폴더를 지우고 새 폴더를 그 이름으로 옮겼다). 옮겨 온 계산은 제 ID를 이어받는다. `(장부의 …와(과) 같은 출력)`이면 장부의 다른 출력을 복사해 덮어썼다. 빠진 계산을 쓰던 차이값은 새 ID로 다시 `derive`한다([8.5절](#85-장부를-만든-뒤-바뀐-파일)) |
-| `rN: …에 장부의 …와(과) 같은 출력이 들어와 새 ID를 붙인다` | 장부에 있던 경로를 장부의 다른 출력의 사본으로 덮어썼다. 사본은 새 ID를 받는다. 원래 계산이 필요하면 옛 출력을 되살려 scan한다([8.5절](#85-장부를-만든-뒤-바뀐-파일)) |
-| `rN: …에 옛 …의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다` | 다른 출력을 옮겨 온 뒤 이어서 돌렸다(맞바꾸거나 비켜 둔 뒤 재시작 등). 옮기면서 바뀐 것이라 새 ID를 받는다. 이 경로의 옛 계산은 꼭 같은 파일이 있으면 그쪽으로 가고 없으면 빠진다([8.5절](#85-장부를-만든-뒤-바뀐-파일)) |
-| `지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다): …` | 일부 폴더만 scan했는데, 다른 폴더의 장부 출력이 이번에 읽은 출력과 맞바꾸거나 돌려 바꾼 사이라 함께 다시 읽었다. 함께 scan한 것과 결과가 같다([8.5절](#85-장부를-만든-뒤-바뀐-파일)) |
-| `**열지 못한 파일·폴더 N개(장부에 넣지 못했다):** …` | 권한이 없다. 다른 사람의 파일이면 읽기 권한을 받거나 복사해서 scan한다 |
-| `가리키는 파일이 없는 링크 N개는 읽지 못함: …` | 폴더 안 링크의 대상이 없다. 지웠거나 디스크가 빠졌다. 그 계산이 필요하면 대상을 되살린다 |
-| `그 밖에 가리키는 곳이 없는 링크 N개(…): …` | 출력 이름이 아닌 링크의 대상이 없다. 폴더 링크였다면 그 아래 출력이 장부에 없으니 디스크를 붙이고 다시 scan한다. 기저·퍼텐셜 파일 링크 같은 것이면 문제가 아니다 |
-| `자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음: …` | 링크가 위쪽 폴더를 가리켜 따라가면 같은 곳을 다시 돈다. 대개 문제가 아니다. 다만 링크로 들어간 폴더 안의 이런 링크는 scan한 경로 밖의 위쪽 폴더를 가리킬 수 있고, 그 폴더의 다른 하위 폴더는 읽지 않는다. 필요하면 그 폴더를 직접 scan한다 |
-| `CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀` | 폴더 안에 출력이 아닌 `.out`·`.log`가 있다. 문제가 아니다 |
-| `식을 읽지 못했다: …` | 계수에 `*`를 빠뜨렸거나(`2r5`), 괄호·나눗셈·유니코드 빼기를 썼다. [9.1절](#91-식-문법) |
-| `장부에 없는 ID: rN` | `show`로 ID를 확인한다. `drop`으로 뺀 계산이면 `drop --restore` |
-| `장부가 없다: …`, `원고를 읽지 못했다: …` | 장부나 원고 경로가 틀렸다. 장부는 먼저 `scan`으로 만든다 |
-| `장부가 아니다: …`, `장부를 읽지 못했다: …`, `장부를 쓰지 못했다: …`, `결과를 쓰지 못했다: …` | 장부 자리에 원고·폴더·다른 JSON을 주었거나(인자 순서: `audit 장부 원고`), `-o`의 폴더가 없거나 쓸 수 없다 |
-| `…압축 문서는 읽지 않는다`, `PDF는 읽지 않는다`, `…HWP 문서는 읽지 않는다` | Word·PDF·HWP 파일을 그대로 넘겼다. `pandoc paper.docx -t markdown -o paper.md`처럼 글 파일로 바꾸고, HWP는 한글에서 텍스트(UTF-8)로 저장한다 |
-| `글 인코딩이 아니다: …` | `--encoding`에 글 인코딩이 아니거나 ASCII 글을 그대로 읽지 않는 이름을 주었다. `utf-8`, `cp949`, `utf-16-le`, `cp1252` 같은 이름을 준다 |
-| `BOM 없는 UTF-16-LE로 보인다. …`, `글 파일이 아니다(NUL 바이트가 있다)` | NUL 바이트가 든 파일이다. 알려 준 대로 `--encoding utf-16-le`처럼 지정하거나 `iconv -f UTF-16LE -t UTF-8 paper.md > paper_utf8.md`로 바꾼다. 글 파일이 아니면 원본 글 파일을 넘긴다 |
-| `**인코딩을 짐작했거나 글자가 깨진 원고(…):**` | 원고가 UTF-8이 아니거나 `--encoding`이 틀렸다(`NUL 바이트 자리로 보아 …일 수 있다`, `NUL 글자 N개가 있다`). 인코딩을 알면 `--encoding cp949`처럼 지정하고, 모르면 `iconv -f CP949 -t UTF-8 paper.md > paper_utf8.md`처럼 UTF-8로 바꿔 다시 대조한다 |
-| `에너지 단위가 붙은 값을 찾지 못했다.` | 원고에 에너지 단위([10.4절](#104-어떤-숫자를-읽는가))가 붙은 값이 없다. 값이 든 다른 파일(`\input` 포함 파일 등)을 넘겼는지 확인한다 |
-| 거의 모든 값이 "근거 없음"으로 나온다 | 원고의 에너지 차이값을 장부에 만들지 않았다. audit 전에 `derive`로 차이값을 먼저 만든다([5.2절](#52-에이전트가-하는-일) 6단계) |
-| 실패한 계산의 값이 "근거 없음"으로 나온다 | 실패한 계산이 장부에 없거나, 그 계산으로 만든 차이값이 장부에 없다. 원고를 점검할 때는 실패한 계산까지 주제 폴더 전체를 scan하고 그 차이값도 derive한다 |
-| 고정 원자 수가 `…판단 못함`, `…찾지 못함`, `…이 실행의 값인지 모름(지금 입력 N개)` | `찾지 못함`: 입력 파일이 출력 옆에 없거나, 50바이트로 잘린 입력 이름에 맞는 입력이 없다(후보가 여럿이면 `…가운데 어느 것인지 모름`). `판단 못함`: `@INCLUDE` 파일이 없거나, 전처리 지시문·변수를 풀지 못했거나, 고정 원자를 `MOLNAME` 등으로 지정했다. `이 실행의 값인지 모름`: 입력이 출력보다 나중에 바뀌었다. 클러스터에서 가져올 때 `rsync -a`, `scp -p`, `cp -p`로 수정 시각을 지킨다 |
-| QE `k_points(입력)`이 `기록 없음` | 출력 옆에 입력이 없거나 이름이 다르다. 또는 입력이 출력보다 새것이거나 nat·ecutwfc가 출력과 다르다(입력이 새것이면 `입력 …이(가) 출력보다 나중에 바뀌어 입력의 K_POINTS·ATOMIC_FORCES를 읽지 않았다` 메모가 붙는다). `<출력 이름>.in`으로 두거나 출력의 `Reading input from` 이름과 맞추고, 수정 시각을 지켜 가져온다 |
-| 장부 값과 맞는 한 자리 숫자가 "일치"가 아니라 "확인 필요" | 유효숫자 2개 미만은 단정하지 않는다. 원고에 두 자리 이상 쓴다. 장부의 어느 값과도 맞지 않는 한 자리 숫자는 "근거 없음"이다 |
-| `--strict`가 1로 끝나는데 판정표에 문제가 없다 | "읽지 못한 줄", "읽지 않은 포함 파일", 또는 인코딩 알림이 있다 |
+| `주의: rN: 장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행(…)` | the output was replaced or the run continued; scan the folder again |
+| `주의: rN: 원본 파일이 없다(…)` ("source file missing") | the output was deleted or moved; if moved, scan the new place, and an unchanged file keeps its ID ([§8.5](#85-outputs-changed-after-scanning)) |
+| `없는 경로: …` ("no such path"), `깨진 링크: …` ("broken link") | the path given to scan does not exist, or is a link to nothing; check for typos, files not yet copied or an unmounted disk |
+| `열지 못한 경로: … (…)` ("path could not be opened"), `일반 파일이 아니다: …` ("not a regular file") | the path given to scan cannot be opened for lack of permission, or is a FIFO, device or `<(…)`; get read access, or save the output to a file and pass that |
+| `주의: rN: 원본 파일을 열지 못한다(…)` ("source file cannot be opened") | the output exists but could not be checked for lack of permission; the next command removes the mark once access is back |
+| `주의: rN: 원본 파일이 다시 있다. scan 을 다시 실행(…)` ("source file is back; run scan again") | a missing mark left by an older version, so the earlier status is unknown; scan that folder again |
+| `주의: rN: 원본 파일이 다시 있다(…)` ("source file is back") | a missing output came back; the mark was removed and the earlier status restored; harmless |
+| `rN: …에 다른 계산(옛 …의 출력)이 들어와 이 실행은 장부에서 빠진다` ("… now holds another calculation …; this run leaves the ledger") | a path in the ledger now holds a file identical to an output that is gone (an old folder was deleted and another renamed to its name); the moved run keeps its ID. With `(장부의 …와(과) 같은 출력)` ("the same output as … in the ledger"), another output in the ledger was copied over it. Derive the values that used the removed run again with the right IDs ([§8.5](#85-outputs-changed-after-scanning)) |
+| `rN: …에 장부의 …와(과) 같은 출력이 들어와 새 ID를 붙인다` ("… now holds the same output as … in the ledger; a new ID is given") | an output in the ledger was overwritten with a copy of another ledger output; the copy gets a new ID. To keep the original run, restore its output and scan ([§8.5](#85-outputs-changed-after-scanning)) |
+| `rN: …에 옛 …의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다` ("… now holds the output formerly at … with more runs appended; new IDs are given") | another output was moved here and then continued (a restart after a swap or set-aside, say); it changed on the way, so it gets new IDs. The run that was at this path follows an exact copy if there is one, otherwise it leaves the ledger ([§8.5](#85-outputs-changed-after-scanning)) |
+| `지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다): …` ("N changed ledger outputs outside the given paths were read as well (their content links up with this scan)") | only some folders were scanned, but ledger outputs in other folders had been swapped or rotated with the ones read, so they were read again too; the result is the same as scanning them together ([§8.5](#85-outputs-changed-after-scanning)) |
+| `**열지 못한 파일·폴더 N개(장부에 넣지 못했다):** …` ("N files or folders could not be opened") | no permission; get read access, or copy the files and scan the copy |
+| `가리키는 파일이 없는 링크 N개는 읽지 못함: …` ("N links whose target is missing could not be read") | a link inside the folder points to nothing (deleted, or a disk is not mounted); restore the target if you need those runs |
+| `그 밖에 가리키는 곳이 없는 링크 N개(…): …` ("N other links point to nothing") | a link without an output name points to nothing. If it was a folder link, the outputs below it are not in the ledger: mount the disk and scan again. Links to basis or potential files and the like are harmless |
+| `자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음: …` ("N links pointing to a folder that contains them were not followed") | following the link would walk the same folders again; usually harmless. But such a link inside a linked folder can point to a folder above it that lies outside the scanned paths, and that folder's other subfolders are not read; scan it directly if you need them |
+| `CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀` | the folder has `.out`/`.log` files that are not outputs; harmless |
+| `식을 읽지 못했다: …` | missing `*` after a coefficient (`2r5`), or parentheses, division or a Unicode minus; see [§9.1](#91-formula-syntax) |
+| `장부에 없는 ID: rN` | check IDs with `show`; a dropped run needs `drop --restore` |
+| `장부가 없다: …` ("no ledger"), `원고를 읽지 못했다: …` ("could not read the manuscript") | the ledger or manuscript path is wrong; build the ledger with `scan` first |
+| `장부가 아니다: …` ("not a ledger"), `장부를 읽지 못했다: …` ("could not read the ledger"), `장부를 쓰지 못했다: …` ("could not write the ledger"), `결과를 쓰지 못했다: …` ("could not write the results") | a manuscript, folder or other JSON was given in place of the ledger (argument order: `audit ledger manuscript`), or the folder of `-o` does not exist or is not writable |
+| `…압축 문서는 읽지 않는다`, `PDF는 읽지 않는다`, `…HWP 문서는 읽지 않는다` ("… is not read") | a Word, PDF or HWP file was passed directly; convert it to text (`pandoc paper.docx -t markdown -o paper.md`; save HWP as UTF-8 text from Hangul) |
+| `글 인코딩이 아니다: …` ("not a text encoding") | `--encoding` was given a name that is not a text encoding or does not read ASCII text unchanged; use names such as `utf-8`, `cp949`, `utf-16-le`, `cp1252` |
+| `BOM 없는 UTF-16-LE로 보인다. …` ("looks like UTF-16-LE without a BOM"), `글 파일이 아니다(NUL 바이트가 있다)` ("not a text file (it has NUL bytes)") | the file has NUL bytes. Give the encoding it names (`--encoding utf-16-le`) or convert it (`iconv -f UTF-16LE -t UTF-8 paper.md > paper_utf8.md`); if it is not a text file, pass the source text file |
+| `**인코딩을 짐작했거나 글자가 깨진 원고(…):**` ("manuscripts whose encoding was guessed or that have broken characters") | the manuscript is not UTF-8, or `--encoding` was wrong (`NUL 바이트 자리로 보아 …일 수 있다`, `NUL 글자 N개가 있다`); give the encoding (`--encoding cp949`) or convert it (`iconv -f CP949 -t UTF-8 paper.md > paper_utf8.md`) and audit again |
+| `에너지 단위가 붙은 값을 찾지 못했다.` ("no values with an energy unit were found") | the manuscript has no value with an energy unit ([§10.4](#104-which-numbers-are-read)); check that the file holding the values (an `\input` include, say) was passed |
+| almost every value is `근거 없음` ("no evidence") | the manuscript's energy differences were not derived; the ledger holds only run totals, levels and settings until you `derive` the differences ([§6.6](#66-audit-check-a-manuscript)) |
+| values of failed runs show "no evidence" | the failed runs, or the derived values built from them, are not in the ledger; for audits, scan the whole topic folder including failed runs and derive those values too |
+| fixed atoms show `…판단 못함` ("could not be judged"), `…찾지 못함` ("not found") or `…이 실행의 값인지 모름` ("not known to belong to this run") | the input is not next to the output (`입력 파일 …을(를) 출력 옆에서 찾지 못함`), or no input matches the name CP2K cut at 50 bytes (`…찾지 못함`; with several candidates `…가운데 어느 것인지 모름`, "cannot tell which of the candidates"), an `@INCLUDE` file is missing, a preprocessor line cannot be resolved or the fixed atoms are given by `MOLNAME` and similar (`…판단 못함`), or the input was changed after the output (`입력 파일 …이(가) 출력보다 나중에 바뀌어 이 실행의 값인지 모름`); keep modification times when copying from a cluster (`rsync -a`, `scp -p`, `cp -p`) |
+| QE `k_points(입력)` is `기록 없음` ("not recorded") | no input next to the output, or a different name; name it `<output stem>.in` or match the `Reading input from` name. Also when the input is newer than the output (the run then carries the note `입력 …이(가) 출력보다 나중에 바뀌어 입력의 K_POINTS·ATOMIC_FORCES를 읽지 않았다`) or its `nat`/`ecutwfc` differ from the output |
+| a one-digit value that agrees with the ledger is "check", not "match" | fewer than two significant digits are never a match; write at least two. A one-digit value that agrees with nothing is "no evidence" |
+| `--strict` exits 1 but the table looks clean | there are unread lines, unread include files or an encoding notice |
 
 ---
 
-## 15. 자주 묻는 질문
+## 15. FAQ
 
-**"사용 가능"이면 논문에 써도 되나?**
-계산이 제대로 끝났다는 뜻일 뿐이다. 컷오프·k점·슬랩 두께 수렴, 자성 상태, 초기 구조가 맞는지는 따로 판단해야 한다.
+**Does "usable" mean I can publish the number?**
+It means the run finished properly. Whether cutoff, k-points and slab thickness are converged and the magnetic state and structure are right is a separate judgement.
 
-**차이값을 지우려면?**
-지우는 명령은 없다. 같은 이름으로 다시 `derive`하면 덮어쓴다. 정말 지우려면 장부 JSON의 `derived` 목록에서 그 항목을 지운다.
+**How do I delete a derived value?**
+There is no command. Deriving the same name again replaces it. To delete it, remove the entry from the `derived` list in the ledger JSON.
 
-**계산을 다시 돌렸다. 원고의 숫자를 어떻게 갱신하나?**
-다시 돌린 계산이 같은 출력 파일을 덮어썼으면 같은 폴더를 다시 `scan`하는 것으로 된다. 바뀐 계산과 차이값이 `지난 검사 뒤 바뀐 계산:`에 나오고, 차이값도 새 값이 된다. 새 파일에 썼거나 같은 파일 뒤에 이어 썼으면 새 실행은 새 ID를 받고 차이값은 옛 계산의 값을 그대로 쓰므로, 새 ID로 다시 `derive`한다([9.8절](#98-저장과-갱신)). 그 뒤 `audit`하면 옛 값이 남은 곳이 "근거 없음"이나 "불일치"로 나온다.
+**I reran a calculation. How do I update the manuscript?**
+Scan the folder again; changed runs and derived values are listed under "changed since the last scan". If the rerun overwrote the same output file, that one scan gives every derived value the new energy. If it was written to a new file or appended to the old one, it gets a new ID and the derived values still use the old run; derive them again with the new ID ([§9.8](#98-storage-and-refresh)). Then run `audit`: places with the old value show up as no evidence or mismatch.
 
-**같은 파일에 다시 돌린 계산이 이어 붙었다.**
-새 실행은 새 ID를 받는다. 앞 실행을 쓰는 차이값은 "확인 필요"가 되니 식을 새 ID로 고쳐 다시 `derive`한다.
+**A rerun was appended to the same output file.**
+The new run gets a new ID. Derived values that use the earlier run become "check"; change their formulas to the new ID and derive again.
 
-**왜 인용이 붙은 값을 장부와 대조하나?**
-인용을 잘못 알아보면 본인 값을 남의 값으로 넘겨 버리기 때문이다. 장부 값과 같지도, 부호만 반대이지도, 끝자리만 다르지도, 단위만 틀리지도 않을 때만 "문헌값"이 된다([10.8절](#108-인용한-값)). 그래서 본인 값과 아주 가까운 문헌값은 "불일치"로 나올 수 있다.
+**Why are cited values compared with the ledger?**
+A misread citation would otherwise hide your own value as someone else's. Only a value that is not close to any ledger value (not equal, not opposite in sign, not off by one in the last digit, not a unit slip) becomes a literature value ([§10.8](#108-cited-values)). A genuine literature value close to your own is therefore flagged as a mismatch; check it in the cited paper.
 
-**흡착 에너지인데 "기준이 이완 계산이 아니다"가 나온다.**
-기준(표면이나 분자)이 단일점 계산이거나 끝나지 않은 구조 최적화다([4.2절](#42-차이값-만들기-derive)의 `r6`처럼). 단일점이 따로 이완한 구조의 단일점이면 맞을 수 있지만 출력만으로는 알 수 없다. 끝까지 완료된 이완 계산을 기준으로 쓰거나, 실제로 복합체 구조의 조각이라면 상호작용 에너지로 부른다.
+**My adsorption energy says "reference is not a relaxed run".**
+The reference (surface or molecule) is a single-point run or an optimisation that did not finish (like `r6` in [§4.2](#42-build-derived-values-derive)). A single point may sit on a separately relaxed structure, but the output cannot show that. Use a finished relaxation as the reference, or, if the fragments really are cut from the complex, call it an interaction energy.
 
-**BSSE 메모를 없애려면?**
-없어지지 않는다. CP2K의 원자 중심 기저로 구한 결합·상호작용 에너지는 BSSE 보정 여부를 본문에 밝혀야 한다는 알림이다.
+**How do I get rid of the BSSE note?**
+You don't. It reminds you that binding and interaction energies from CP2K's atom-centred basis sets need a statement on BSSE correction.
 
-**VASP 출력도 쓸 수 있나?**
-스크립트는 읽지 못한다. 에이전트가 같은 기준(수렴, 정상 종료, 설정 비교)으로 직접 읽고, 스크립트를 쓰지 않았다고 밝힌다.
+**Can I use VASP outputs?**
+The script cannot read them. The agent reads them by the same standard (convergence, normal end, matching settings) and states that the script was not used.
 
-**데이터가 어디로 전송되나?**
-스크립트는 네트워크에 접속하지 않는다. 에이전트로 쓸 때 파일 내용이 모델에 전달되는 방식은 그 에이전트의 정책을 따른다.
+**Where does my data go?**
+The script never connects to the network. When an agent runs it, how file contents reach the model is governed by that agent's policy.
 
-**출력을 영어로 볼 수 있나?**
-아니다. 명령의 출력(표, 이유, 판정)은 한국어다. 영어 원고도 대조하지만 판정 문구는 한국어로 나온다. 용어 대응표는 [영어 README](README.en.md#glossary)에 있다.
+**Can I get the output in English?**
+No, the output is Korean. English manuscripts are audited the same way. Use the [Glossary](#glossary).
 
 ---
 
-## 16. 개발
+## 16. Development
 
-### 폴더 구조
+### Layout
 
-| 경로 | 내용 |
+| Path | Contents |
 |---|---|
-| `SKILL.md` | 에이전트가 따르는 절차(언제 쓰는지, 순서, 보고 형식, 하지 말 것) |
-| `scripts/dft_evidence.py` | 명령줄 도구 전체(약 4,200줄, 표준 라이브러리만) |
-| `references/energy-definitions.md` | E_int, E_def, E_ads, E_b, BSSE, 상대 에너지, 준위·갭의 정의와 흔한 실수 |
-| `references/known-issues.md` | 아직 고치지 못한 문제 |
-| `examples/water-dimer/` | 5분 따라 하기 예제(합성 출력과 지어낸 원고) |
-| `tests/` | 자동 시험(unittest) |
-| `.github/workflows/tests.yml` | GitHub Actions 시험 |
-| `CITATION.cff` | 인용 정보 |
+| `SKILL.md` | the procedure the agent follows (when to use, order, report format, what not to do) |
+| `scripts/dft_evidence.py` | the whole command-line tool (about 4,200 lines, standard library only) |
+| `references/energy-definitions.md` | definitions and common mistakes for E_int, E_def, E_ads, E_b, BSSE, relative energies, levels and gaps |
+| `references/known-issues.md` | open problems |
+| `examples/water-dimer/` | walkthrough example (synthetic outputs, made-up manuscripts) |
+| `tests/` | automated tests (unittest) |
+| `.github/workflows/tests.yml` | GitHub Actions |
+| `docs/` | pictures for the two READMEs and `make_figures.py`, which draws them from the example (needs `matplotlib` and Pillow; `ledger.png` is the rendered output of `show`) |
+| `CITATION.cff` | citation metadata |
+| `.zenodo.json` | metadata of the Zenodo record |
 
-### 시험
+### Tests
 
 ```bash
-python3 -m unittest discover -s tests                     # 전체
-python3 -m unittest discover -s tests -p "test_round5*"   # 일부 파일만
+python3 -m unittest discover -s tests                     # all
+python3 -m unittest discover -s tests -p "test_round5*"   # some files
 ```
 
-시험은 임시 폴더에 합성 출력을 만들고 스크립트를 하위 프로세스로 실행해 결과를 본다. `tests/test_dft_evidence.py`의 `cp2k()` 도우미와 QE 틀로 원하는 출력을 쉽게 만들 수 있다.
+The tests write synthetic outputs into temporary folders and run the script as a subprocess. The `cp2k()` helper and the QE template in `tests/test_dft_evidence.py` make it easy to build the output you need.
 
-### 고칠 때의 원칙
+### Principles for changes
 
-- 표준 라이브러리만 쓴다.
-- 새 판정 규칙은 시험과 함께 넣는다. 틀린 값을 "일치"로 내지 않는 쪽으로 기운다.
-- 원고 대조 규칙을 바꾸면 기존 시험이 모두 통과하는지, 판정이 덜 안전한 쪽으로 바뀐 사례가 없는지 본다.
-- 실제 출력으로 찾은 문제는 출력의 해당 줄만 남긴 최소 예로 시험을 만든다. 연구 데이터를 저장소에 넣지 않는다.
+- Standard library only.
+- New rules come with tests, and lean towards never calling a wrong value a match.
+- After changing audit rules, all tests must pass and no verdict may move towards the less safe side.
+- Problems found in real outputs become tests built from the minimal lines needed. Research data never goes into the repository.
 
-문제 보고와 제안은 [Issues](https://github.com/jongsu-king/dft-paper-evidence/issues)에 남긴다. 판정이 틀린 문장이나 출력의 일부(민감한 내용을 지운 것)를 함께 주면 가장 빨리 고칠 수 있다.
-
----
-
-## 17. 라이선스
-
-[MIT 라이선스](LICENSE)다. Copyright (c) 2026 jongsu-king.
-
-쉽게 말하면:
-
-- 개인·연구·상업 목적으로 자유롭게 쓰고, 고치고, 다시 배포할 수 있다.
-- 다시 배포할 때는 저작권 표시와 라이선스 문구를 함께 넣는다.
-- 아무런 보증이 없다. 판정 결과에 대한 책임은 쓰는 사람에게 있다.
-
-저장소의 `examples/`에 있는 출력과 원고는 이 프로젝트에서 만든 합성 파일이고 같은 MIT 라이선스를 따른다. 시험에 쓴 Quantum ESPRESSO 공식 test-suite 출력(GPL)과 CP2K 실제 연구 출력은 저장소에 들어 있지 않다.
+Bug reports and suggestions go to [Issues](https://github.com/jongsu-king/dft-paper-evidence/issues). A sentence that was judged wrongly, or the relevant part of an output (with anything sensitive removed), gets it fixed fastest.
 
 ---
 
-## 18. 인용
+## 17. License
 
-논문이나 보고서에서 이 도구를 언급하려면 GitHub 저장소 화면 오른쪽의 **Cite this repository**([`CITATION.cff`](CITATION.cff))를 쓰거나 아래를 쓴다.
+[MIT License](LICENSE). Copyright (c) 2026 jongsu-king.
+
+In short:
+
+- You may use, modify and redistribute it freely, for personal, research or commercial purposes.
+- Keep the copyright notice and the license text when you redistribute it.
+- There is no warranty. You are responsible for how you use the verdicts.
+
+The outputs and manuscripts in `examples/` are synthetic files made for this project and are under the same MIT license. The official Quantum ESPRESSO test-suite outputs (GPL) and the real CP2K research outputs used in testing are not in the repository.
+
+---
+
+## 18. Citation
+
+To mention the tool in a paper or report, use **Cite this repository** on the GitHub page ([`CITATION.cff`](CITATION.cff)) or:
 
 ```bibtex
 @software{dft_paper_evidence,
-  author  = {jongsu-king},
-  title   = {dft-paper-evidence},
-  year    = {2026},
-  url     = {https://github.com/jongsu-king/dft-paper-evidence},
-  license = {MIT}
+  author    = {Lim, Jongsu},
+  title     = {dft-paper-evidence},
+  year      = {2026},
+  version   = {0.1.0},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25514231},
+  url       = {https://doi.org/10.5281/zenodo.25514231},
+  license   = {MIT}
 }
 ```
+
+- All versions (always resolves to the latest): [10.5281/zenodo.25514230](https://doi.org/10.5281/zenodo.25514230)
+- Version 0.1.0: [10.5281/zenodo.25514231](https://doi.org/10.5281/zenodo.25514231)
+
+---
+
+## Glossary
+
+The program prints Korean. These are the terms you will see.
+
+**Statuses and verdicts**
+
+| Korean | English |
+|---|---|
+| 사용 가능 | usable |
+| 확인 필요 | check (needs a look) |
+| 사용 불가 | unusable |
+| 사용 불가 값 | unusable value |
+| 이름 틀림 | wrong name |
+| 불일치 | mismatch |
+| 근거 없음 | no evidence |
+| 문헌값 | literature value |
+| 일치 | match |
+
+**Headings and labels**
+
+| Korean | English |
+|---|---|
+| 기준 폴더 | base folder |
+| 파일:행 | file:line |
+| 종류 | run type / kind |
+| 조성 | composition |
+| 에너지 (Ha) | energy (Hartree) |
+| 상태 | status |
+| 이유·메모 | reasons and notes |
+| 계산 N개 | N runs |
+| 차이값 | derived values |
+| 이름, 식 | name, formula |
+| (메모) | (note) |
+| 공통 설정 | common settings |
+| 계산마다 다른 설정 | settings that differ between runs |
+| 항목, 값 ← 계산 | item, value ← runs |
+| 기록 없음 | not recorded |
+| 출력만으로 알 수 없어 따로 확인할 것 | not in the outputs; check separately |
+| 프로그램이 출력에 적은 참고문헌 DOI | reference DOIs printed by the program |
+| 판정, 위치, 값, 근거·이유 | verdict, location, value, evidence and reason |
+| 값 N개 | N values |
+| 검사하지 않은 것 | not checked |
+| 주의 | warning |
+| 지난 검사 뒤 바뀐 계산 | changed since the last scan |
+| 영향받은 차이값 | affected derived values |
+| 값을 낼 수 없음 | no value can be given (a term has no energy) |
+| 고정한 원자 | fixed atoms (in the "check separately" list) |
+| 없음 | missing (a setting absent from an output, in comparisons) |
+
+**Frequent reasons**
+
+| Korean | English |
+|---|---|
+| SCF 미수렴 | SCF not converged |
+| 구조 최적화 미완료(단계 한도에 걸려 끝남, 에너지 N개 기록) | geometry optimisation unfinished (stopped at the step limit, N energies recorded) |
+| 구조 최적화 미완료(완료 문구 없음, …) | geometry optimisation unfinished (no completion line) |
+| 정상 종료 문구 없음(실행 중이거나 중간에 끊김) | no normal-termination line (still running or cut off) |
+| 시작 구조·설정이 같음: 독립된 계산이 아닐 수 있음 | same starting structure and settings: may not be independent runs |
+| 장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행 | the output changed after the ledger was built; run scan again |
+| 원본 파일이 없다 | source file missing |
+| 원자 중심 기저라 BSSE 보정 여부를 밝혀야 한다 | atom-centred basis: state whether BSSE was corrected |
+| 부호 약속: … 결합이 안정하면 양수다 | sign convention: positive when binding is favourable |
+| 설정이 다른 계산끼리 뺐다 | runs with different settings were subtracted |
+| 다른 설정이 있다 | some settings differ |
+| 원자 수가 맞지 않는다 | atoms do not balance |
+| 전체 전하가 맞지 않는다 | total charge does not balance |
+| 기준 rN이(가) 이완 계산이 아니다 | reference rN is not a relaxed run |
+| 복합체 rN이(가) 이완 계산이 아니다 | complex rN is not a relaxed run |
+| 고정 원자 수를 알 수 없다 / 고정 원자 수가 맞지 않는다 | number of fixed atoms unknown / unequal |
+| k점 격자가 다르다 | k-point grids differ |
+| 장부에서는 상호작용 에너지인데 본문은 흡착·결합 에너지(이)라고 부름 | the ledger has an interaction energy but the text calls it an adsorption/binding energy |
+| 장부 값은 전자 에너지(영점·열 보정 없음)인데 본문은 자유 에너지·엔탈피라고 부름 | the ledger value is an electronic energy (no zero-point or thermal correction) but the text calls it a free energy or enthalpy |
+| 부호가 반대 | opposite sign |
+| 끝자리가 다름(반올림 확인) | last digit differs (check rounding) |
+| 단위가 틀린 듯 | unit looks wrong |
+| 장부에 같은 값이 없음 | no such value in the ledger |
+| 자릿수가 적거나 후보가 여럿이라 출처를 단정할 수 없음 | too few digits or several candidates; cannot tell the source |
+| 값 앞에 나눈 기준이 있다 | a divisor precedes the value |
+| 인용이 붙은 값. 장부가 아니라 인용한 논문에서 확인 | cited value; check it in the cited paper, not the ledger |
+| 컷오프 | cutoff |
+| 에너지 단위가 있지만 일부 숫자를 읽지 못한 줄(직접 확인) | lines with an energy unit where some numbers could not be read (check by hand) |
+| 읽지 않은 포함 파일(함께 넘겨 다시 실행) | include files not read (pass them too and run again) |
+
+**More reasons and notes**
+
+| Korean | English |
+|---|---|
+| 에너지가 한 번도 출력되지 않았다 | no energy was ever printed |
+| 결과로 쓸 수 있는 상태가 아니다 | not in a state to be used as a result |
+| 새 실행이 생겼다 … 이 파일의 앞 실행을 쓰는 차이값은 새 ID로 고친다 | a new run appeared in the file; fix derived values that use its earlier run to the new ID |
+| 판단 못함 | could not be judged |
+| 찾지 못함 | not found |
+| 출력 옆에서 찾지 못함 | not found next to the output |
+| 이 실행의 값인지 모름 | not known to belong to this run |
+| 출력보다 나중에 바뀌어 입력의 K_POINTS·ATOMIC_FORCES를 읽지 않았다 | changed after the output, so the input's K_POINTS and ATOMIC_FORCES were not read |
+| '!' 에너지에 외력(ATOMIC_FORCES)이 한 일이 들어 있다 | the `!` energy includes the work done by the external forces |
+| QE는 구속 에너지를 '!' 에너지에 더하지 않는다. 구속한 상태의 에너지다 | QE does not add the constraint energy to `!`; this is the energy of the constrained state |
+| FCP·GC-SCF는 계산 중 전자 수가 바뀐다. 전하는 비교하지 않는다 | FCP/GC-SCF change the number of electrons during the run; charge is not compared |
+| 원자 종류별 합과 전체 원자 수가 다름 | the per-kind atom counts do not add up to the total |
+| k점 갭은 … / 전체 갭은 … (최저 빈 준위 − 최고 찬 준위) | the k-point gap / total gap is (lowest empty level − highest filled level) over … |
+| 원자 수가 상쇄되지 않는다 | atoms do not cancel (`--kind other`) |
+| 전체 원자 수가 맞지 않는다 | total atom counts do not balance |
+| 출력에 없어 같은지 비교하지 못한 설정 | settings that could not be compared because an output lacks them |
+| 원소 하나에 값이 둘 이상이고 종류 이름이 계산마다 달라 … | one element has two or more values under kind names that differ between runs … |
+| 같은 자리 원자가 | the atom on the same site has |
+| QE 출력에서 전하를 구하지 못했다 | the total charge could not be worked out from the QE output |
+| 쓸 수 없는 계산과도 같은 값이라 출처를 구분해야 함 | also equal to a value that is not usable; the source must be told apart |
+| 본문은 다른 이름(장벽·형성·반응 등)으로 부름. 같은 물리량인지 확인 | the text calls it by another name (barrier, formation, reaction …); check it is the same quantity |
+| 본문의 물리량(장벽·형성·반응 에너지 등)은 장부에 없다 | the quantity named in the text is not in the ledger |
+| 맞으면 derive 의 --kind 를 바꿔 다시 만든다 | if it is that quantity, rebuild it with derive and the right --kind |
+| 지수 표기는 읽지 못한다. 직접 확인 | exponent notation is not read; check by hand |
+| 숫자 사이 쉼표가 소수점인지 목록 구분인지 모른다 | cannot tell whether the comma is a decimal point or a list separator |
+| a.u.를 하트리로 보고 대조했지만 맞는 값이 없다(에너지가 아닌 값일 수 있음) | compared as Hartree but nothing matches (may not be an energy) |
+| 본문과 다른 종류의 컷오프와 같은 값 | equal to a different kind of cutoff than the text names |
+| 에너지 단위가 붙은 값을 찾지 못했다 | no values with an energy unit were found |
+| CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀 | N files that are not CP2K or QE (pw.x) outputs were skipped |
+| 없는 경로 | no such path |
+| 깨진 링크 | broken link |
+| 가리키는 파일이 없는 링크 N개는 읽지 못함 | N links whose target is missing could not be read |
+| 자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음 | N links pointing to a folder that contains them were not followed |
+| 출력을 옮긴 것으로 보고 ID를 그대로 둔다 | treated as a moved output; the ID is kept |
+| 장부가 없다 (먼저 scan 으로 만든다) | no ledger (build it with scan first) |
+| 원고를 읽지 못했다 | could not read the manuscript |
+| … 같은 압축 문서 / PDF / 옛 Word(.doc)·HWP 문서 / HWP 문서 / RTF 문서는 읽지 않는다. 글 파일로 바꿔 다시 넘긴다 | compressed documents such as … / PDF / old Word (.doc) or HWP / HWP / RTF files are not read; convert to a text file and pass it again |
+| BOM 없는 …로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding … 로 지정한다 | looks like … without a BOM; save as UTF-8 or give --encoding … |
+| 글 파일이 아니다(NUL 바이트가 있다) | not a text file (it has NUL bytes) |
+| NUL 바이트 자리로 보아 …일 수 있다 | the NUL byte positions suggest … |
+| NUL 글자 N개가 있다(글 파일이 아니거나 인코딩이 틀렸을 수 있다) | N NUL characters (not a text file, or the encoding may be wrong) |
+| 인코딩을 짐작했거나 글자가 깨진 원고 | manuscripts whose encoding was guessed or that have broken characters |
+| UTF-8이 아니어서 CP949(EUC-KR)로 짐작해 읽었다 | not UTF-8, so read as CP949 (EUC-KR) by guess |
+| …로 읽지 못한 글자 N개를 바꿔 읽었다 | N characters could not be decoded as … and were replaced |
+| 모르는 인코딩 | unknown encoding |
+| 글 인코딩이 아니다 | not a text encoding |
+| 원본 파일이 다시 있다 | source file is back |
+| 원본 파일이 다시 있다. scan 을 다시 실행 | source file is back; run scan again |
+| 원본 파일을 열지 못한다 | source file cannot be opened |
+| 열지 못한 경로 | path could not be opened |
+| 일반 파일이 아니다 | not a regular file |
+| 장부가 아니다 (scan 으로 만든 JSON 장부를 넘긴다. 인자 순서를 확인) | not a ledger (pass the JSON ledger made by scan; check the argument order) |
+| 장부를 읽지 못했다 | could not read the ledger |
+| 장부를 쓰지 못했다 | could not write the ledger |
+| 결과를 쓰지 못했다 | could not write the results |
+| …에 다른 계산(옛 …의 출력)이 들어와 이 실행은 장부에서 빠진다 | … now holds another calculation (the output formerly at …); this run leaves the ledger |
+| 장부의 …와(과) 같은 출력 | the same output as … in the ledger |
+| …에 장부의 …와(과) 같은 출력이 들어와 새 ID를 붙인다 | … now holds the same output as … in the ledger; a new ID is given |
+| …에 옛 …의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다 | … now holds the output formerly at … with more runs appended; new IDs are given |
+| 옛 …의 출력 뒤에 실행이 더 붙은 것 | the output formerly at … with more runs appended |
+| … 외 N개 | … and N more |
+| 지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다) | N changed ledger outputs outside the given paths were read as well (their content links up with this scan) |
+| 열지 못한 파일·폴더 N개(장부에 넣지 못했다) | N files or folders could not be opened (not entered in the ledger) |
+| 그 밖에 가리키는 곳이 없는 링크 N개(폴더 링크였다면 그 아래 출력은 읽지 못했다) | N other links point to nothing (if they were folder links, the outputs below them were not read) |
+| 식을 읽지 못했다 (예: …) | could not read the formula (e.g. …) |
+| 장부에 없는 ID | ID not in the ledger |
+| 서로 다른 프로그램의 전체 에너지를 뺐다 | total energies from different programs were subtracted |
+| k_points(입력) / 입력 | k-points (input): the grid read from the input file / input |
+| 이동 | shift (of the k-point grid) |
+| 기저 | basis set |
+| 퍼텐셜 | pseudopotential |
+| 조각 rN의 좌표가 복합체 rM 안의 위치와 맞지 않는다(평행 이동은 허용) | the coordinates of fragment rN do not match positions inside complex rM (translation allowed) |
+| 나눈 기준(원자·분자·셀)을 직접 확인 | check the divisor (atom, molecule, cell) by hand |
+| rN 외 M개 | rN and M more |
+| 가운데 어느 것인지 모름 | cannot tell which of the candidates |
