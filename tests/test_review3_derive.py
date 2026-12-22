@@ -322,11 +322,11 @@ class R3(unittest.TestCase):
         r = self.scan(self.d / "c")
         self.assertEqual([r[k + "_run1"]["settings"]["fixed_atoms"] for k in ("cplx", "slab", "mol")], [1, 1, 0])
         self.led.unlink()
-        e = self.d / "e"                                                     # 실행한 자리 그대로, 같은 PROJECT 입력 둘
-        e.mkdir()
+        e = self.d / ("e" + "x" * 45)                                        # 실행한 자리 그대로, 같은 PROJECT 입력 둘
+        e.mkdir()                                                            # 임시 폴더가 짧은 Linux에서도 이름이 잘리게 길게 짓는다
         here = lambda k: named(outs[k], str(e / f"{k}.inp")[:50])
         self.assertGreater(len(str(e / "mol.inp")), 50)                    # 머리에는 잘린 이름이 적힌다
-        self.write("e", cplx=here("cplx"), slab=here("slab"), mol=here("mol"),
+        self.write(e.name, cplx=here("cplx"), slab=here("slab"), mol=here("mol"),
                    **{"cplx.inp": GLOB.format("cplx"), "slab.inp": GLOB.format("slab"), "mol.inp": GLOB.format("mol"),
                       "slab_fix.inp": GLOB.format("slab") + FIX.format("   LIST 1")})
         r = self.scan(e)
