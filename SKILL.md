@@ -115,6 +115,9 @@ python3 $S audit dft_evidence.json paper.tex si.tex
 ```
 
 `.tex`, `.md`, `.txt`를 읽는다. Word 원고는 `pandoc paper.docx -t markdown -o <임시 파일>`로 바꿔 넣고 원본은 건드리지 않는다.
+인코딩은 BOM, UTF-8, CP949 차례로 짐작하고, 짐작했으면 결과 끝에 알린다. 그 알림이 나오면 사용자에게 원고 인코딩을 묻거나
+`--encoding cp949`처럼 지정해 다시 돌린다(`--encoding`은 그때 넘긴 원고 모두에 적용되니 인코딩이 다른 원고는 따로 돌린다).
+Word·PDF·HWP 파일과 BOM 없는 UTF-16은 바로 멈추고 할 일을 알려 준다.
 pandoc이 만드는 단순·여러 줄·격자·HTML 표를 모두 읽는다. `\input`·`\import`·`\subimport`로 나뉜 원고는 포함 파일도 모두
 넘긴다(빠뜨리면 "읽지 않은 포함 파일"로 알린다). 원고에 차이값이 있으면 먼저 2단계로 그 값을 장부에 만든다. 안 그러면 모두
 "근거 없음"으로 나온다. `--strict`를 주면 읽지 못한 줄이나 고칠 판정이 있을 때 종료 코드 1을 낸다.

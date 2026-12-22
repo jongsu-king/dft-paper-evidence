@@ -112,7 +112,7 @@ This tool makes **every number pass through the ledger** on its way from output 
 ### 3.1 Requirements
 
 - Python 3.9 or newer. **Standard library only** (no `pip install`).
-- Tested: all 172 automated tests pass with Python 3.9.6, 3.11, 3.12 and 3.14 on macOS. GitHub Actions reruns them on every change on Linux (Ubuntu) with Python 3.9–3.14 and on macOS ([results](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Not tested on Windows.
+- Tested: all 273 automated tests pass with Python 3.9.6, 3.11, 3.12 and 3.14 on macOS. GitHub Actions reruns them on every change on Linux (Ubuntu) with Python 3.9–3.14 and on macOS ([results](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Not tested on Windows.
 - Optional: to audit a Word manuscript (`.docx`), convert it to Markdown first with [pandoc](https://pandoc.org). The script never calls pandoc itself.
 
 ### 3.2 As a Claude Code skill
@@ -153,10 +153,10 @@ python3 dft-paper-evidence/scripts/dft_evidence.py -h
 ```bash
 cd ~/.claude/skills/dft-paper-evidence
 python3 scripts/dft_evidence.py -h          # prints the command list
-python3 -m unittest discover -s tests       # 172 tests, about a minute
+python3 -m unittest discover -s tests       # 273 tests, about a minute
 ```
 
-The last lines should read `Ran 172 tests` and `OK`.
+The last lines should read `Ran 273 tests` and `OK` (on a case-sensitive file system two tests are skipped: `OK (skipped=2)`).
 
 ### 3.6 Update and remove
 
@@ -483,11 +483,12 @@ scan [-o LEDGER] paths [paths ...]
 **Which files are read**
 
 - A folder is walked recursively, reading files whose names end in `.out`, `.log` or `.pwo` (any case). Files whose names start with `.` are skipped.
-- Subfolders that are symbolic links are not followed, and nothing says so; name linked folders on the command line (a linked folder named there is walked).
+- Subfolders that are symbolic links are followed (each link target is walked from its real path, so long chains of linked folders are fine). A folder or file reached through several links, or under another spelling (letter case, for example), is read once: folders and files are identified by their file number, not their path. A link that points to a folder containing it (an ancestor) is not followed and is listed as `자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음: …` ("N links pointing to a folder that contains them were not followed").
+- What cannot be read is reported. Files and folders that cannot be opened (no permission, including links into such places) appear as `**열지 못한 파일·폴더 N개(장부에 넣지 못했다):** …` ("N files or folders could not be opened (not entered in the ledger)"); a link with an output name whose target is missing as `가리키는 파일이 없는 링크 N개는 읽지 못함: …` ("N links whose target is missing could not be read"); any other link whose target is missing (possibly a folder on a disk that is not mounted) as `그 밖에 가리키는 곳이 없는 링크 N개(…): …` ("N other links point to nothing (if they were folder links, the outputs below them were not read)"). Each list shows up to 10 entries and then a count. The other outputs are entered as usual.
 - A file named on the command line is read whatever its extension.
 - Every line `PROGRAM STARTED AT` (CP2K) or `Program PWSCF … starts on` (QE pw.x) starts a new run. Several runs appended in one file each get their own ledger record, even CP2K and QE mixed.
 - A file without any CP2K or QE run is skipped without error and counted in `CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀` ("N files that are not CP2K or QE outputs were skipped").
-- A path that does not exist stops the command with `없는 경로: …` ("no such path", exit 1) and no ledger is written.
+- A path that does not exist stops the command with `없는 경로: …` ("no such path"), a broken link with `깨진 링크: …` ("broken link"), a path that cannot be opened for lack of permission with `열지 못한 경로: … (Permission denied)` ("path could not be opened"), and something that is not a regular file (a FIFO, a device, a `<(…)` process substitution) with `일반 파일이 아니다: …` ("not a regular file"); all exit 1 and no ledger is written.
 - Input files next to the outputs are read, never written. CP2K: the input file named in the output (`CP2K| Input file name`, any extension, with `@INCLUDE`, `@SET`, `@IF`), to count the fixed atoms of GEO_OPT, CELL_OPT and MD runs; if the output cut that name at 50 bytes, the `.inp`, `.in` and `.cp2k` files in the output's folder are searched for one with the same `PROJECT` and `RUN_TYPE`, used only if exactly one matches ([§9.6](#96-fixed-atoms)). QE: the file named by `Reading input from`, then `<output stem>.in`, then `<output stem>.pwi`, for k-points and external forces ([§8.3](#83-quantum-espresso-pwx)).
 
 **Scanning again**
@@ -503,8 +504,8 @@ scan [-o LEDGER] paths [paths ...]
 ```
 
 - When a new run is appended to a file (a rerun), it gets a new ID and every derived value that uses the earlier run becomes "check", telling you to update the formula to the new ID.
-- If an output file disappears, its run stays in the ledger with `원본 파일이 없다` ("source file missing"); a usable run becomes "check", an unusable run stays unusable. If a run disappears from a file, its record is removed and derived values that used it become "unusable", showing their last value.
-- Runs are identified by the absolute path of their output, so after moving or renaming the folder every run gets a new ID; see [§8.5](#85-outputs-changed-after-scanning).
+- If an output file disappears, its run stays in the ledger with `원본 파일이 없다` ("source file missing"); every command that loads the ledger notices this, without waiting for a scan, and removes the mark when the file comes back. A file that cannot be opened for lack of permission gets `원본 파일을 열지 못한다` ("source file cannot be opened") the same way. A usable run becomes "check", an unusable run stays unusable. If a run disappears from a file, its record is removed (a run removed with `drop` is also cleared from the dropped list) and derived values that used it become "unusable", showing their last value.
+- After a folder is moved or a file renamed, scanning the new place lets files whose content is unchanged keep their old IDs; see [§8.5](#85-outputs-changed-after-scanning).
 - Runs removed with `drop` are not added back ([§6.3](#63-drop-remove-and-restore-runs)).
 
 **Table columns**: ID; file:line (path relative to the base folder and the line of the ledger energy); run type (CP2K `GEO_OPT`, `ENERGY` …, QE `scf`, `relax`, `vc-relax` …); composition (C and H first when carbon is present; ghost atoms excluded); energy in Hartree with 8 decimals; status; reasons and notes.
@@ -595,7 +596,7 @@ Basis, pseudopotential, U and J are grouped by element (a kind named `Ow` counts
 ### 6.6 `audit`: check a manuscript
 
 ```text
-audit [-o OUTPUT] [--strict] ledger manuscript [manuscript ...]
+audit [-o OUTPUT] [--encoding ENCODING] [--strict] ledger manuscript [manuscript ...]
 ```
 
 | Argument | Meaning |
@@ -603,6 +604,7 @@ audit [-o OUTPUT] [--strict] ledger manuscript [manuscript ...]
 | `manuscript` | manuscript files; several are allowed; folders are not |
 | `-o`, `--output` | also write the verdicts to a JSON file |
 | `--strict` | exit 1 if anything must be fixed or a line could not be read |
+| `--encoding` | manuscript encoding (e.g. `cp949`); without it a BOM, then UTF-8, then CP949 is tried ([§10.1](#101-input-files)) |
 
 Build every energy difference the manuscript reports with `derive` before auditing. The ledger holds only run totals, Fermi levels, gaps, settings and the values you derived, so a difference that was never derived comes out as "no evidence" (after `scan` alone, the walkthrough's `paper.md` gives `값 11개: 근거 없음 9, 문헌값 1, 일치 1`, and the value from the unfinished run is "no evidence" instead of "unusable value").
 
@@ -643,6 +645,7 @@ The ledger is indented UTF-8 JSON. It is written to `<ledger>.tmp` first and the
 | `dois` | reference DOIs printed by CP2K |
 | `status`, `reasons`, `notes` | `usable`, `check` or `unusable`; reasons; notes (the "same starting structure and settings" note of [§8.4](#84-notes) is not stored here) |
 | `mtime`, `mtime_ns`, `size` | modification time and size at scan time (used to detect changed outputs) |
+| `status_before_missing` | only while the run is marked `원본 파일이 없다`, `원본 파일을 열지 못한다` or `장부를 만든 뒤 원본 파일이 바뀌었다` (missing, unreadable, changed): the status before the mark (restored when the file comes back; a rescan compares against it and reports only real changes) |
 
 **Keys of a derived value (`derived`)**
 
@@ -743,7 +746,7 @@ Notes inform without changing the status.
 
 | Note | English |
 |---|---|
-| `rN와(과) 시작 구조·설정이 같음: 독립된 계산이 아닐 수 있음` | same starting coordinates (translation ignored), run type and settings (except optimiser settings) as rN: may not be an independent run |
+| `rN와(과) 시작 구조·설정이 같음: 독립된 계산이 아닐 수 있음` | same starting coordinates (translation ignored), run type and settings (except optimiser settings) as rN: may not be an independent run. Several are listed as `r5, r6, r11와(과) …`; more than five are shortened to `r5, r6, r7, r8, r9 외 12개와(과) …` ("r5, …, r9 and 12 more") |
 | `한 파일에 실행 N개가 이어져 있음(k번째, L행부터)` | N runs in one file (k-th, from line L) |
 | `출력 안의 프로젝트 이름(…)이 파일·폴더 이름과 다름: 어떤 계산인지 확인` | project name differs from the file/folder name: check which calculation this is |
 | `유령 원자 N개는 조성에서 뺐다` | N ghost atoms left out of the composition |
@@ -771,16 +774,50 @@ Every command that loads the ledger (`show`, `derive`, `drop`, `settings`, `audi
 
 ("Warning: r4: the output changed after the ledger was built. Run scan again.") Scanning again clears it. Time and size are compared, not a content hash, so a same-size edit with the time restored is not noticed until the next scan, which always rereads.
 
-**Deleted or moved outputs.** These commands do not notice an output that was deleted or moved: there is no warning, and the run keeps its status (usable runs stay usable), as do the derived values built on it. Only the next `scan` notices, and it checks every run in the ledger for a missing output, whatever paths it was given. Runs are identified by the absolute path of their output, so:
-
-- A deleted output: the next scan keeps its run and adds `원본 파일이 없다` ("source file missing"). A usable run becomes "check" (an unusable one stays unusable), and so do the derived values that use it.
-- A moved or renamed folder (for example outputs copied from a cluster to a laptop and scanned there with the same ledger): scanning the new place gives every run a new ID. The old IDs stay in the ledger with `원본 파일이 없다` (usable runs become "check"; unusable ones such as `r6` stay unusable), and old and new runs carry the "same starting structure and settings" note pointing at each other (every matching run is listed, e.g. `r5, r6, r12와(과) …` for a moved water_opt.out). Derived values keep the old IDs, so they keep the old values and become "check" (or stay unusable). Derive them again with the new IDs, or start a new ledger in the new place and derive there.
-
-`E_int` of the walkthrough after its folder was moved and scanned again (derived-value table printed by `scan`):
+**Deleted or moved outputs.** The same commands also check that each output still exists. A missing one gets `원본 파일이 없다` ("source file missing"); a usable run, and the derived values built on it, become "check" (unusable ones stay unusable). The warning goes to standard error:
 
 ```text
-| E_int | interaction | r2 - r3 - r4 | -0.227139 | -21.916 | 확인 필요 | r2 확인 필요(원본 파일이 없다); r3 확인 필요(원본 파일이 없다); … |
+주의: r3: 원본 파일이 없다(…/runs/frag_a.out)
 ```
+
+After a command that saves the ledger (`derive`, `drop`) the mark is stored in the ledger too. When the file comes back (a disk that was briefly unmounted, say), the next command removes the mark and restores the earlier status (`주의: r3: 원본 파일이 다시 있다(…)`, "source file is back"). If the file changed meanwhile, the mark becomes `장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행` instead. A ledger written by an older version did not keep the earlier status; there the mark becomes `원본 파일이 다시 있다. scan 을 다시 실행` ("source file is back; run scan again"), so scan the folder again. A file that cannot be opened for lack of permission follows the same scheme with `원본 파일을 열지 못한다`. `scan` checks every run in the ledger for a missing output, whatever paths it was given.
+
+Runs are identified by the absolute path of their output and their position in the file. When a folder is moved or renamed (for example outputs copied from a cluster to a laptop and scanned there with the same ledger), scanning the new place lets a run keep its old ID if the old file is gone and the new file has the same content: the same file size and, for every run, the same start time, energy and starting structure. A file with no runs left at the old path (an empty file, or a log holding only an error) counts as gone. If several candidates have that content, they are told apart in this order: the same file name, displaced content (below), more matching path components from the end (`set1/water.out` and `set1/water.out`), and the same folder pair as the other files moved in the same scan (`proj` → `proj_laptop`). If that still leaves a tie, no link is made. Conversely, when several files compete for one old file, the same order applies, then the file whose modification time matches the record (the moved original).
+
+```text
+지난 검사 뒤 바뀐 계산:
+- r1: 출력을 옮긴 것으로 보고 ID를 그대로 둔다(…/old/runs/dimer_opt.out → …/new/runs/dimer_opt.out)
+…
+```
+
+("r1: treated as a moved output; the ID is kept (old path → new path).") Derived values use the same IDs and stay "usable". Runs removed with `drop` stay removed and follow the new path.
+
+The same holds when an old folder is deleted and another folder already in the ledger is renamed to its name (`rm -rf runs && mv runs_v2 runs`). If the new content at that path differs from its own record and exactly matches an output that is gone, the moved run keeps its ID and the run that was at that path leaves the ledger (`r1: x.out에 다른 계산(옛 …/runs_v2/x.out의 출력)이 들어와 이 실행은 장부에서 빠진다`, "r1: x.out now holds another calculation (the output formerly at …/runs_v2/x.out); this run leaves the ledger"). Derived values that used it become "unusable". A run repeated in place that overwrites its output does not meet this condition and keeps its ID as before. Conversely, if several vanished files match the new content at that path and the order above cannot tell them apart, one of them is still linked: a rerun cannot match another file in size, start time, energy and starting structure. The file whose modification time matches the record is chosen, then the first path in sorted order (the content is the same, so the values are the same). When such a path and a new file compete for one old file, the path wins, and a new file cannot take any candidate such a path can still choose. When two such paths compete, the one whose modification time matches the record (the moved original) wins, then the first in sorted order; the other is treated as a copy and gets a new ID. If both folders held a file with the same content, the old ID at that path stays and the moved one is marked `원본 파일이 없다`; derive the values that used it again with the remaining ID.
+
+Swapped or rotated outputs are recognised too: when the new content of each path exactly matches another path's old record, the IDs follow the content (`r3: 출력을 옮긴 것으로 보고 ID를 그대로 둔다(…/frag_a.out → …/frag_b.out)`), because a rerun cannot match another file's old record exactly. If the new content of a ledger path is another output's old content followed by more runs (one side of a swap or set-aside was restarted, or another output was copied over it and then continued), that file brought in another calculation and continued it, so it gets new IDs (`r4, r5: b.out에 옛 …/a.out의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다`, "b.out now holds the output formerly at …/a.out with more runs appended; new IDs are given"). The old ID of that path moves to the path that now holds exactly its content, or leaves the ledger if there is none: the leading runs of a rerun cannot match another output in start time, energy and starting structure. A file that gained runs after its own old content was continued in place, so it keeps its IDs as before and only the new runs get new IDs; so does a file whose last run was still running at the previous scan (no end line) and has finished in place, even if its interim energy or a starting structure not yet printed changed meanwhile, as long as the start time and the settings already printed (cutoff and so on) are the same. A calculation with other settings that started in the same second and was copied over it is a copy. A finished copy of a calculation with the same start time and settings copied over it cannot be told apart and counts as that calculation finishing. A file whose leading runs still match its own old content and whose later runs changed (the first run kept, the next one redone), and a file cut back to the leading runs of its own old content, were edited in place and keep the IDs of the remaining runs (the runs cut off are reported as `파일에서 이 실행이 사라졌다`). But if another output that holds exactly the remaining content of a cut-back file (a backup of the first legs, say) is gone, emptied, or now holds exactly another old record, or if another output now holds exactly the whole old content of the file, the outputs may have been moved or swapped, so the file is not read this way and the IDs follow the content as below. If the content of such a continued-looking file exactly matches an output that is gone (a restarted copy of this file moved into its place), it takes that output's IDs, and this path's old ID follows an exact copy (a set-aside old folder, say). Until such a path is decided, another file that exactly matches its old content waits instead of taking a vanished candidate (it stops waiting once that path has no candidate left that it could take).
+
+For the same reason, an output in the ledger overwritten with a copy of another output (`cp frag_a.out water_opt.out`, with `frag_a.out` unchanged) is not taken for a rerun either. The overwritten content is a copy and gets a new ID, and the run that was at that path leaves the ledger unless an exact copy of it is found elsewhere. Derived values that used it become "unusable". The same holds if the copy was continued in place afterwards (the "with more runs appended" message above). Only content the ledger never saw (another output rerun, or an output that was still running at the last scan and has finished, then its new output copied over) cannot be told from a rerun, and keeps the ID.
+
+```text
+지난 검사 뒤 바뀐 계산:
+- r5: water_opt.out에 다른 계산(장부의 …/frag_a.out와(과) 같은 출력)이 들어와 이 실행은 장부에서 빠진다
+- r7: water_opt.out에 장부의 …/frag_a.out와(과) 같은 출력이 들어와 새 ID를 붙인다
+- E: 사용 가능 -0.004066 eV → 사용 불가 값 없음
+```
+
+("r5: water_opt.out now holds another calculation (the same output as …/frag_a.out in the ledger); this run leaves the ledger", "r7: water_opt.out now holds the same output as …/frag_a.out in the ledger; a new ID is given".) If the old output was renamed first (`mv water_opt.out water_opt_old.out`), scanning it along with the folder lets it keep the old ID.
+
+If the old folder is set aside instead of deleted (`mv runs runs_old && mv runs_v2 runs`), the displaced content is followed too. Scan `runs_old` along with `runs`: files there that exactly match the old records take over the IDs that were at `runs`, so no run leaves the ledger and the derived values stay as they were. When a vanished file and displaced content are both candidates (a deleted copy, say), the displaced content wins, even if the vanished file matches more of the path. If several files match the displaced content (a copy of the old folder scanned as well, say), the order above applies, and a remaining tie goes to the file whose modification time matches the record (the moved original), then to the first path in sorted order. Leaving it unlinked would remove those IDs from the ledger; the content is the same, so the values are the same. For the same reason, a file that could not choose among its other candidates is linked to displaced content with exactly its content even under another name (the other candidates stay `원본 파일이 없다`). A path whose new content matches no old record (a run repeated in place) keeps its ID, so a copy of the old output made before the rerun gets a new ID. Scanning `runs_old` later on its own does not work: by then the old IDs at `runs` have left the ledger, so new IDs are given and runs removed with `drop` come back. Scan both together.
+
+When only some folders are scanned, ledger outputs outside them that changed since the ledger was made are read again as well when their content links up with what was read: when the whole content, or the leading runs, of a changed output read now exactly matches their old record (the content came from there), or when their current content starts with the old content of an output read now (it went there). When an output read now exactly matches an output that has vanished, other outputs whose current content matches it exactly are read too, since they compete for its ID. For the last two kinds, only files whose first run started at the same moment are read in full. Files read this way are followed the same way, along the whole chain (leading runs that match a file's own old content are not used to search), so outputs swapped or rotated between folders, even if one was then continued or rerun, give the same result scanned one folder at a time as scanned together. An output that was moved and then cut back to content the ledger never saw as a whole may get different IDs depending on the scan order, so scan those together. The extra files are reported as `지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다): …` ("N changed ledger outputs outside the given paths were read as well (their content links up with this scan)"). Changed files whose content does not link up with this scan (only touched, rerun or continued in place, and so on) are not read and keep the `장부를 만든 뒤 원본 파일이 바뀌었다` flag. New files that are not in the ledger (a set-aside old folder, say) are not searched for, so scan those together as above.
+
+No link is made in these cases, and the moved runs get new IDs:
+
+- The old file still exists (the folder was copied, not moved). The old IDs and derived values are unchanged; the copy's runs are added with new IDs and point at the originals with the "same starting structure and settings" note.
+- The file changed on the way (the run continued, or line endings were converted). The old IDs stay in the ledger with `원본 파일이 없다`, and derived values keep the old IDs and become "check" (or stay unusable).
+- Several files have the same content and were also renamed, or neither names nor folders tell which is which. The old IDs again stay with `원본 파일이 없다`.
+
+With new IDs, derive the values again with them, or start a new ledger in the new place and derive there.
 
 ---
 
@@ -929,9 +966,17 @@ In the last two cases, run `derive` again with the new ID.
 ### 10.1 Input files
 
 - Files ending in `.tex` are read as LaTeX; anything else (`.md`, `.txt` …) as Markdown or plain text.
-- Files are read as UTF-8. CRLF is fine; a BOM is usually harmless, but a table on the first line is then not read (only an unread line is reported), so save without a BOM.
-- Text in another encoding is not rejected. A Korean manuscript saved as EUC-KR/CP949 (common for HWP or Windows exports) is read without an error, but its Korean words are lost: the numbers are still read, the Korean names disappear, and a wrong name can come out as "match". Convert it to UTF-8 first (`iconv -f CP949 -t UTF-8 paper.md > paper_utf8.md`, or `-f UTF-16` for UTF-16 text). UTF-16 text gives `에너지 단위가 붙은 값을 찾지 못했다.` ([§14](#14-troubleshooting)).
-- Convert Word files first; line numbers then refer to the converted file:
+- Encoding: a BOM decides it (UTF-8, UTF-16, UTF-32; it takes precedence over `--encoding`). Without one the file is read as UTF-8, and if it is not UTF-8, as CP949 (EUC-KR, common for Korean HWP or Windows exports). Decoding a Latin-1 or Windows-1252 file as CP949 can swallow ASCII letters (the `e` of `eV`, say) as the second byte of a Hangul syllable, so CP949 is guessed only when it swallows no ASCII character or the text has at least ten times as many Hangul syllables as swallowed characters; otherwise the file is read as UTF-8 with undecodable bytes replaced. When the encoding was guessed, or some bytes could not be decoded, the end of the output says so and `--strict` exits 1, because broken characters can hide a name or a value:
+
+```text
+**인코딩을 짐작했거나 글자가 깨진 원고(깨진 글자 탓에 이름이나 값을 놓쳤을 수 있다. UTF-8로 저장하거나 --encoding 으로 지정해 다시 실행):** paper.md(UTF-8이 아니어서 CP949(EUC-KR)로 짐작해 읽었다)
+```
+
+("Manuscripts whose encoding was guessed or that have broken characters (a name or value may have been missed; save as UTF-8 or name the encoding with --encoding): paper.md (not UTF-8, so read as CP949 (EUC-KR) by guess).")
+- If you know the encoding, give it (`--encoding cp949`). Nothing is guessed then and there is no notice, unless some bytes still fail to decode. With several manuscripts it applies to all of them (those with a BOM follow the BOM). Names that are not text encodings (`hex`, `base64` …), and names that do not read ASCII text unchanged (including LaTeX characters such as `\`, `~` and `+-`: `unicode_escape`, `utf-7`, `shift_jis_2004` …), are refused with `글 인코딩이 아니다: …` ("not a text encoding"). If the positions of the NUL bytes point to a UTF-16 or UTF-32 other than the given encoding (plain `utf-16` is compared with the byte order Python picks), the encoding notice says so (`NUL 바이트 자리로 보아 utf-16-be일 수 있다`, "the NUL byte positions suggest utf-16-be"); if the text read still contains NUL characters, it says `NUL 글자 N개가 있다(…)` ("N NUL characters").
+- UTF-16 and UTF-32 without a BOM are recognised from the positions of their NUL bytes and stop with, for example, `paper.md: BOM 없는 UTF-16-LE로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding utf-16-le 로 지정한다` ("looks like UTF-16-LE without a BOM; save as UTF-8 or give --encoding utf-16-le"). Any other file with NUL bytes in its first 4096 bytes stops with `글 파일이 아니다(NUL 바이트가 있다)` ("not a text file (it has NUL bytes)"); NUL bytes only further on are read but reported in the encoding notice.
+- LF, CRLF and CR line endings are all fine (they are turned into LF before reading).
+- Word (`.docx`), ODT, PDF, old Word (`.doc`), HWP and RTF files are recognised by their first bytes and stop the command at once (exit 1), e.g. `paper.docx: Word(.docx)·ODT 같은 압축 문서는 읽지 않는다. …` ("compressed documents such as Word (.docx) and ODT are not read"). A text file whose first line is a LaTeX comment such as `%PDF-1.5 …` is not taken for a PDF: the PDF and HWP signatures count only when the file does not read as text: it must decode (in the `--encoding` given, or else as UTF-8 or CP949) to text without control characters and without PDF structure (`endobj`, or `startxref` or `%%EOF` at the end). Convert documents first; line numbers then refer to the converted file:
 
 ```bash
 pandoc paper.docx -t markdown -o /tmp/paper.md
@@ -1084,9 +1129,10 @@ Standard output, in order:
 2. The summary `값 N개: …` ("N values: …").
 3. Unread lines, if any.
 4. Unread include files, if any.
-5. The footer `검사하지 않은 것: …` ("not checked: …").
+5. Manuscripts whose encoding was guessed or that have broken characters, if any.
+6. The footer `검사하지 않은 것: …` ("not checked: …").
 
-`--strict` exits 1 if there is any unread line, any unread include file, or any unusable value, wrong name, mismatch or no-evidence verdict. Check, literature value and match alone exit 0. An a.u. value that would be "no evidence" or "mismatch" is turned into "check" ([§10.4](#104-which-numbers-are-read)), so a wrong a.u. number never fails `--strict`. A manuscript in which no value was found (a `.docx` passed directly, or UTF-16 text) also exits 0.
+`--strict` exits 1 if there is any unread line, any unread include file, any manuscript whose encoding was guessed or that has broken characters, or any unusable value, wrong name, mismatch or no-evidence verdict. Check, literature value and match alone exit 0. An a.u. value that would be "no evidence" or "mismatch" is turned into "check" ([§10.4](#104-which-numbers-are-read)), so a wrong a.u. number never fails `--strict`. A manuscript in which no value was found also exits 0 (document files and files with NUL bytes stop before that).
 
 ```bash
 python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || echo "something to fix"
@@ -1117,7 +1163,7 @@ A "match" from this tool is taken as permission to trust the manuscript, so call
 - **When in doubt, check.** Values with fewer than two significant digits, several candidates of different kinds or values, or a divisor never give "match", and neither does a subject that joins two names into one (`the interaction and binding energies are …`, `상호작용 에너지와 흡착 에너지는 모두 …`); a matching value then gets "check". This is about "match" only: a one-digit value can still get "wrong name" or "unusable value" ([§10.5](#105-matching-against-the-ledger)). And some ways of giving a second name are missed, so the value is judged by one name only (`X or Y is V`, `X (Y) is V`, `X, i.e. Y, is V`, `the X energy and the Y energy are V`; see [§13](#13-limitations)).
 - **Unread is reported where it can be detected.** Lines with an energy unit whose numbers could not be read, energy-like unit-less decimals and include files not passed are listed, not skipped. A unit-less number that does not look like an energy can still be missed ([§13](#13-limitations)).
 - **Ledger first.** Cited values are compared with the ledger too.
-- **Only the outputs count.** Every run carries its output file and the line of its energy, and every derived value its formula. Outputs changed after the scan trigger a warning; deleted or moved outputs are noticed only at the next scan ([§8.5](#85-outputs-changed-after-scanning)).
+- **Only the outputs count.** Every run carries its output file and the line of its energy, and every derived value its formula. Outputs changed or deleted after the scan trigger a warning; a moved output is linked to its old run only when its content is unchanged ([§8.5](#85-outputs-changed-after-scanning)).
 - **Read-only.** Outputs and manuscripts are only opened. The only files written are the ledger and the `audit -o` result, and the ledger is replaced atomically.
 - **No network.** Standard library only; no external programs are run.
 
@@ -1127,7 +1173,7 @@ A "match" from this tool is taken as permission to trust the manuscript, so call
 
 | Item | Details |
 |---|---|
-| Automated tests | 172 tests in `tests/`, building synthetic CP2K and QE outputs and manuscripts to check scan, derive, settings and audit. They pass on macOS with Python 3.9, 3.11, 3.12 and 3.14, and GitHub Actions reruns them on Linux and macOS |
+| Automated tests | 273 tests in `tests/`, building synthetic CP2K and QE outputs and manuscripts to check scan, derive, settings and audit. They pass on macOS with Python 3.9, 3.11, 3.12 and 3.14, and GitHub Actions reruns them on Linux and macOS |
 | Real CP2K outputs | 72 outputs of real research calculations with CP2K 2025.2 and 2026.2 (including PRINT_LEVEL LOW, UKS, BSSE and interrupted runs). The convergence verdicts agreed with an independent count in every case. These outputs are not published |
 | Official QE outputs | The 108 pw.x benchmark outputs (versions 6.1–7.5) of the official Quantum ESPRESSO test-suite. U, charge, cell and fixed atoms were cross-checked against the inputs; all 8 outputs edited to fail were judged unusable. These outputs are GPL and are not included |
 | Manuscript audit | Every change to the audit rules was compared before and after on hand-written sentence sets and tens of thousands of generated English and Korean sentences, checking that no verdict moved towards the less safe side (e.g. check → match). Several rounds of independent review found problems that were then fixed |
@@ -1163,7 +1209,7 @@ Detailed notes on open problems are in [`references/known-issues.md`](references
 - Positive exponents are not read: `1.2e3`, `1.2E3`, `\num{1.2e3}`, `\SI{1.2e3}{…}` and `1.2×10³` are listed as unread lines, while `1.2e+3` and `1.2 × 10^3` give "check" with the exponent shown as the value. A decimal comma is misread as a thousands separator when the part before it is one to three digits not starting with 0 and exactly three digits follow (`1,227 eV` → 1227 eV, `10,227 eV` → 10227 eV, usually "no evidence"); other decimal commas (`0,227`) are left as "check" ([§10.4](#104-which-numbers-are-read)).
 - An a.u. value that would be "no evidence" or "mismatch" is left as "check" (it may not be an energy), so a wrong a.u. number does not fail `--strict`.
 - Smearing written as a temperature (`300 K`) is not read and not listed.
-- Manuscripts are read as UTF-8. A Korean manuscript in EUC-KR/CP949 is read without an error but loses its Korean words, so a wrong name can come out as "match"; convert it first (`iconv -f CP949 -t UTF-8`). A UTF-16 manuscript gives no values at all ([§14](#14-troubleshooting)).
+- The manuscript encoding is guessed in the order BOM, UTF-8, CP949. A manuscript in another encoding (Latin-1, Shift-JIS, GBK …) that decodes as CP949 without swallowing ASCII characters is audited with wrong characters; conversely a CP949 manuscript with many rare Hangul syllables is not recognised and is read as UTF-8 with replacements. Either way the notice appears and `--strict` exits 1, so when you see it, give `--encoding`.
 - A sentence with a unit but no number (`in eV`) is listed as an unread line.
 - The location column shows only the file name, so two manuscripts with the same name in different folders cannot be told apart there (the JSON keeps each path as given on the command line).
 - The naming rules cannot read every human sentence. They lean to "check" when unsure, but a wrong name can occasionally slip through. Known forms where a second name is missed and the value is judged by one name only: `X or Y is V`, `X (Y) is V`, `X, i.e. Y, is V` (each judged as X), and `the X energy and the Y energy are V` (judged by the name nearer the value). `The interaction energy or binding energy is -0.227 eV.` is a match for E_int, while `The interaction/binding energy is …` and `The interaction and binding energies are …` are caught.
@@ -1171,9 +1217,8 @@ Detailed notes on open problems are in [`references/known-issues.md`](references
 **Use**
 
 - There is no command to delete a derived value ([§15](#15-faq)).
-- A wrong ledger or manuscript path ends in a Python error (`FileNotFoundError`) rather than a friendly message.
-- Folder scans skip files whose names start with `.` but do read files inside hidden folders. They do not enter subfolders that are symbolic links, and say nothing about it.
-- The ledger stores absolute paths. A deleted or moved output is noticed only by the next scan; until then `show`, `derive`, `settings` and `audit` use it as before. Scanning a moved folder adds its files under new IDs and marks the old runs `원본 파일이 없다`; derive again with the new IDs, or start a new ledger ([§8.5](#85-outputs-changed-after-scanning)).
+- Folder scans skip files whose names start with `.` but do read files inside hidden folders. They follow subfolders that are symbolic links, so a link to a large folder (your home folder, say) makes the scan walk all of it. Every link without an output name whose target is missing is listed, so many basis or potential links copied from a cluster make that list long and can bury a folder link.
+- The ledger stores absolute paths. A moved output keeps its old ID only when its content (size and, for every run, start time, energy and starting structure) is unchanged and the match is one to one. If it changed on the way, was copied so the old file remains, or several identical files cannot be told apart by name or folder, it gets a new ID; derive again with the new IDs ([§8.5](#85-outputs-changed-after-scanning)).
 
 ---
 
@@ -1182,19 +1227,36 @@ Detailed notes on open problems are in [`references/known-issues.md`](references
 | Symptom | Cause and fix |
 |---|---|
 | `주의: rN: 장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행(…)` | the output was replaced or the run continued; scan the folder again |
-| `없는 경로: …` | the path given to scan does not exist; check for typos or files not yet copied |
+| `주의: rN: 원본 파일이 없다(…)` ("source file missing") | the output was deleted or moved; if moved, scan the new place, and an unchanged file keeps its ID ([§8.5](#85-outputs-changed-after-scanning)) |
+| `없는 경로: …` ("no such path"), `깨진 링크: …` ("broken link") | the path given to scan does not exist, or is a link to nothing; check for typos, files not yet copied or an unmounted disk |
+| `열지 못한 경로: … (…)` ("path could not be opened"), `일반 파일이 아니다: …` ("not a regular file") | the path given to scan cannot be opened for lack of permission, or is a FIFO, device or `<(…)`; get read access, or save the output to a file and pass that |
+| `주의: rN: 원본 파일을 열지 못한다(…)` ("source file cannot be opened") | the output exists but could not be checked for lack of permission; the next command removes the mark once access is back |
+| `주의: rN: 원본 파일이 다시 있다. scan 을 다시 실행(…)` ("source file is back; run scan again") | a missing mark left by an older version, so the earlier status is unknown; scan that folder again |
+| `주의: rN: 원본 파일이 다시 있다(…)` ("source file is back") | a missing output came back; the mark was removed and the earlier status restored; harmless |
+| `rN: …에 다른 계산(옛 …의 출력)이 들어와 이 실행은 장부에서 빠진다` ("… now holds another calculation …; this run leaves the ledger") | a path in the ledger now holds a file identical to an output that is gone (an old folder was deleted and another renamed to its name); the moved run keeps its ID. With `(장부의 …와(과) 같은 출력)` ("the same output as … in the ledger"), another output in the ledger was copied over it. Derive the values that used the removed run again with the right IDs ([§8.5](#85-outputs-changed-after-scanning)) |
+| `rN: …에 장부의 …와(과) 같은 출력이 들어와 새 ID를 붙인다` ("… now holds the same output as … in the ledger; a new ID is given") | an output in the ledger was overwritten with a copy of another ledger output; the copy gets a new ID. To keep the original run, restore its output and scan ([§8.5](#85-outputs-changed-after-scanning)) |
+| `rN: …에 옛 …의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다` ("… now holds the output formerly at … with more runs appended; new IDs are given") | another output was moved here and then continued (a restart after a swap or set-aside, say); it changed on the way, so it gets new IDs. The run that was at this path follows an exact copy if there is one, otherwise it leaves the ledger ([§8.5](#85-outputs-changed-after-scanning)) |
+| `지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다): …` ("N changed ledger outputs outside the given paths were read as well (their content links up with this scan)") | only some folders were scanned, but ledger outputs in other folders had been swapped or rotated with the ones read, so they were read again too; the result is the same as scanning them together ([§8.5](#85-outputs-changed-after-scanning)) |
+| `**열지 못한 파일·폴더 N개(장부에 넣지 못했다):** …` ("N files or folders could not be opened") | no permission; get read access, or copy the files and scan the copy |
+| `가리키는 파일이 없는 링크 N개는 읽지 못함: …` ("N links whose target is missing could not be read") | a link inside the folder points to nothing (deleted, or a disk is not mounted); restore the target if you need those runs |
+| `그 밖에 가리키는 곳이 없는 링크 N개(…): …` ("N other links point to nothing") | a link without an output name points to nothing. If it was a folder link, the outputs below it are not in the ledger: mount the disk and scan again. Links to basis or potential files and the like are harmless |
+| `자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음: …` ("N links pointing to a folder that contains them were not followed") | following the link would walk the same folders again; usually harmless. But such a link inside a linked folder can point to a folder above it that lies outside the scanned paths, and that folder's other subfolders are not read; scan it directly if you need them |
 | `CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀` | the folder has `.out`/`.log` files that are not outputs; harmless |
 | `식을 읽지 못했다: …` | missing `*` after a coefficient (`2r5`), or parentheses, division or a Unicode minus; see [§9.1](#91-formula-syntax) |
 | `장부에 없는 ID: rN` | check IDs with `show`; a dropped run needs `drop --restore` |
-| `FileNotFoundError` | the ledger or manuscript path is wrong |
-| `에너지 단위가 붙은 값을 찾지 못했다.` | the manuscript is UTF-16, or a `.docx` was passed directly. Re-save UTF-16 text as UTF-8 (`iconv -f UTF-16 -t UTF-8 paper.md > paper_utf8.md`; pandoc does not fix this, it reads UTF-16 as Latin-1); convert a .docx with `pandoc paper.docx -t markdown -o paper.md`. `--strict` still exits 0 here, because nothing was audited |
+| `장부가 없다: …` ("no ledger"), `원고를 읽지 못했다: …` ("could not read the manuscript") | the ledger or manuscript path is wrong; build the ledger with `scan` first |
+| `장부가 아니다: …` ("not a ledger"), `장부를 읽지 못했다: …` ("could not read the ledger"), `장부를 쓰지 못했다: …` ("could not write the ledger"), `결과를 쓰지 못했다: …` ("could not write the results") | a manuscript, folder or other JSON was given in place of the ledger (argument order: `audit ledger manuscript`), or the folder of `-o` does not exist or is not writable |
+| `…압축 문서는 읽지 않는다`, `PDF는 읽지 않는다`, `…HWP 문서는 읽지 않는다` ("… is not read") | a Word, PDF or HWP file was passed directly; convert it to text (`pandoc paper.docx -t markdown -o paper.md`; save HWP as UTF-8 text from Hangul) |
+| `글 인코딩이 아니다: …` ("not a text encoding") | `--encoding` was given a name that is not a text encoding or does not read ASCII text unchanged; use names such as `utf-8`, `cp949`, `utf-16-le`, `cp1252` |
+| `BOM 없는 UTF-16-LE로 보인다. …` ("looks like UTF-16-LE without a BOM"), `글 파일이 아니다(NUL 바이트가 있다)` ("not a text file (it has NUL bytes)") | the file has NUL bytes. Give the encoding it names (`--encoding utf-16-le`) or convert it (`iconv -f UTF-16LE -t UTF-8 paper.md > paper_utf8.md`); if it is not a text file, pass the source text file |
+| `**인코딩을 짐작했거나 글자가 깨진 원고(…):**` ("manuscripts whose encoding was guessed or that have broken characters") | the manuscript is not UTF-8, or `--encoding` was wrong (`NUL 바이트 자리로 보아 …일 수 있다`, `NUL 글자 N개가 있다`); give the encoding (`--encoding cp949`) or convert it (`iconv -f CP949 -t UTF-8 paper.md > paper_utf8.md`) and audit again |
+| `에너지 단위가 붙은 값을 찾지 못했다.` ("no values with an energy unit were found") | the manuscript has no value with an energy unit ([§10.4](#104-which-numbers-are-read)); check that the file holding the values (an `\input` include, say) was passed |
 | almost every value is `근거 없음` ("no evidence") | the manuscript's energy differences were not derived; the ledger holds only run totals, levels and settings until you `derive` the differences ([§6.6](#66-audit-check-a-manuscript)) |
 | values of failed runs show "no evidence" | the failed runs, or the derived values built from them, are not in the ledger; for audits, scan the whole topic folder including failed runs and derive those values too |
-| in a Korean manuscript, a value that should be "wrong name" comes out as "match" | the manuscript is CP949 (EUC-KR), so its Korean names were lost; convert it with `iconv -f CP949 -t UTF-8` and audit again |
 | fixed atoms show `…판단 못함` ("could not be judged"), `…찾지 못함` ("not found") or `…이 실행의 값인지 모름` ("not known to belong to this run") | the input is not next to the output (`입력 파일 …을(를) 출력 옆에서 찾지 못함`), or no input matches the name CP2K cut at 50 bytes (`…찾지 못함`; with several candidates `…가운데 어느 것인지 모름`, "cannot tell which of the candidates"), an `@INCLUDE` file is missing, a preprocessor line cannot be resolved or the fixed atoms are given by `MOLNAME` and similar (`…판단 못함`), or the input was changed after the output (`입력 파일 …이(가) 출력보다 나중에 바뀌어 이 실행의 값인지 모름`); keep modification times when copying from a cluster (`rsync -a`, `scp -p`, `cp -p`) |
 | QE `k_points(입력)` is `기록 없음` ("not recorded") | no input next to the output, or a different name; name it `<output stem>.in` or match the `Reading input from` name. Also when the input is newer than the output (the run then carries the note `입력 …이(가) 출력보다 나중에 바뀌어 입력의 K_POINTS·ATOMIC_FORCES를 읽지 않았다`) or its `nat`/`ecutwfc` differ from the output |
 | a one-digit value that agrees with the ledger is "check", not "match" | fewer than two significant digits are never a match; write at least two. A one-digit value that agrees with nothing is "no evidence" |
-| `--strict` exits 1 but the table looks clean | there are unread lines or unread include files |
+| `--strict` exits 1 but the table looks clean | there are unread lines, unread include files or an encoding notice |
 
 ---
 
@@ -1414,6 +1476,40 @@ The program prints Korean. These are the terms you will see.
 | 에너지 단위가 붙은 값을 찾지 못했다 | no values with an energy unit were found |
 | CP2K·QE(pw.x) 출력이 아닌 파일 N개는 건너뜀 | N files that are not CP2K or QE (pw.x) outputs were skipped |
 | 없는 경로 | no such path |
+| 깨진 링크 | broken link |
+| 가리키는 파일이 없는 링크 N개는 읽지 못함 | N links whose target is missing could not be read |
+| 자기를 품은 폴더를 가리키는 링크 N개는 따라가지 않음 | N links pointing to a folder that contains them were not followed |
+| 출력을 옮긴 것으로 보고 ID를 그대로 둔다 | treated as a moved output; the ID is kept |
+| 장부가 없다 (먼저 scan 으로 만든다) | no ledger (build it with scan first) |
+| 원고를 읽지 못했다 | could not read the manuscript |
+| … 같은 압축 문서 / PDF / 옛 Word(.doc)·HWP 문서 / HWP 문서 / RTF 문서는 읽지 않는다. 글 파일로 바꿔 다시 넘긴다 | compressed documents such as … / PDF / old Word (.doc) or HWP / HWP / RTF files are not read; convert to a text file and pass it again |
+| BOM 없는 …로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding … 로 지정한다 | looks like … without a BOM; save as UTF-8 or give --encoding … |
+| 글 파일이 아니다(NUL 바이트가 있다) | not a text file (it has NUL bytes) |
+| NUL 바이트 자리로 보아 …일 수 있다 | the NUL byte positions suggest … |
+| NUL 글자 N개가 있다(글 파일이 아니거나 인코딩이 틀렸을 수 있다) | N NUL characters (not a text file, or the encoding may be wrong) |
+| 인코딩을 짐작했거나 글자가 깨진 원고 | manuscripts whose encoding was guessed or that have broken characters |
+| UTF-8이 아니어서 CP949(EUC-KR)로 짐작해 읽었다 | not UTF-8, so read as CP949 (EUC-KR) by guess |
+| …로 읽지 못한 글자 N개를 바꿔 읽었다 | N characters could not be decoded as … and were replaced |
+| 모르는 인코딩 | unknown encoding |
+| 글 인코딩이 아니다 | not a text encoding |
+| 원본 파일이 다시 있다 | source file is back |
+| 원본 파일이 다시 있다. scan 을 다시 실행 | source file is back; run scan again |
+| 원본 파일을 열지 못한다 | source file cannot be opened |
+| 열지 못한 경로 | path could not be opened |
+| 일반 파일이 아니다 | not a regular file |
+| 장부가 아니다 (scan 으로 만든 JSON 장부를 넘긴다. 인자 순서를 확인) | not a ledger (pass the JSON ledger made by scan; check the argument order) |
+| 장부를 읽지 못했다 | could not read the ledger |
+| 장부를 쓰지 못했다 | could not write the ledger |
+| 결과를 쓰지 못했다 | could not write the results |
+| …에 다른 계산(옛 …의 출력)이 들어와 이 실행은 장부에서 빠진다 | … now holds another calculation (the output formerly at …); this run leaves the ledger |
+| 장부의 …와(과) 같은 출력 | the same output as … in the ledger |
+| …에 장부의 …와(과) 같은 출력이 들어와 새 ID를 붙인다 | … now holds the same output as … in the ledger; a new ID is given |
+| …에 옛 …의 출력 뒤에 실행이 더 붙은 것이 들어와 새 ID를 붙인다 | … now holds the output formerly at … with more runs appended; new IDs are given |
+| 옛 …의 출력 뒤에 실행이 더 붙은 것 | the output formerly at … with more runs appended |
+| … 외 N개 | … and N more |
+| 지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 N개도 다시 읽었다(이번 출력과 내용이 이어진다) | N changed ledger outputs outside the given paths were read as well (their content links up with this scan) |
+| 열지 못한 파일·폴더 N개(장부에 넣지 못했다) | N files or folders could not be opened (not entered in the ledger) |
+| 그 밖에 가리키는 곳이 없는 링크 N개(폴더 링크였다면 그 아래 출력은 읽지 못했다) | N other links point to nothing (if they were folder links, the outputs below them were not read) |
 | 식을 읽지 못했다 (예: …) | could not read the formula (e.g. …) |
 | 장부에 없는 ID | ID not in the ledger |
 | 서로 다른 프로그램의 전체 에너지를 뺐다 | total energies from different programs were subtracted |

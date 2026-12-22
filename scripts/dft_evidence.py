@@ -14,10 +14,13 @@
 from __future__ import annotations
 
 import argparse
+import codecs
+import errno
 import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from datetime import datetime
 from decimal import Decimal
@@ -711,7 +714,7 @@ def qe_input(r):
         out.parent / Path(name).name]                           # 상대 이름은 출력 폴더 기준으로만 찾는다
     for p in cand + [out.with_suffix(".in"), out.with_suffix(".pwi")]:
         try:
-            if not p.is_file() or p.resolve() == out.resolve():
+            if not os.path.isfile(p) or p.resolve() == out.resolve():
                 continue
             txt = re.sub(r"[!#].*", "", p.read_text(encoding="utf-8", errors="replace"))
             newer = os.path.getmtime(p) > os.path.getmtime(out) + 1
@@ -1161,7 +1164,7 @@ def cp2k_expand(path, cwd, var, used, stack=(), taint=None, unsure=False):
             if not Path(name).is_absolute() and cwd is False:
                 return f"실행 폴더를 몰라 @INCLUDE {name}이(가) 어느 파일인지 판단 못함"
             inc = Path(name) if Path(name).is_absolute() else cwd / name
-            if not inc.is_file():
+            if not os.path.isfile(inc):
                 return f"@INCLUDE 파일 {name}을(를) 실행 폴더에서 찾지 못해 판단 못함"
             if len(stack) > 20 or inc.resolve() in stack or inc.resolve() == Path(path).resolve():
                 return f"@INCLUDE {name}이(가) 되풀이되어 판단 못함"
@@ -1272,7 +1275,7 @@ def folder_inps(here, who=None):
         st = os.stat(here)
         key = (str(here), st.st_ino, st.st_mtime_ns)
         if key not in FOLDERS or who in FOLDERS[key][2]:       # 입력을 그 자리에서 고쳐도 폴더 시각은 그대로다
-            files = sorted(x for x in here.iterdir() if x.suffix.lower() in (".inp", ".in", ".cp2k") and x.is_file())
+            files = sorted(x for x in here.iterdir() if x.suffix.lower() in (".inp", ".in", ".cp2k") and os.path.isfile(x))
             by, rts = {}, {}
             for x in files:
                 g = inp_global(x)
@@ -1292,7 +1295,7 @@ def find_inp(r):
     출력 폴더가 실행한 자리 그대로면 경로 앞 50자까지 맞아야 한다. 하나로 정해질 때만 그것으로 본다."""
     here, head = Path(r["file"]).parent, r["_inp"]
     for x in (here / head, here / Path(head).name):
-        if x.is_file():
+        if os.path.isfile(x):                                   # Path.is_file 은 3.9에서 권한 오류를 던진다
             return x
     if not r.get("_inpcut", len(head) >= 50):                   # 잘리지 않은 이름인데 그 파일이 없다
         return None
@@ -1453,25 +1456,423 @@ def parse_file(path):
     return [finish(r, len(runs), i) for i, r in enumerate(runs)]
 
 
+OUT_EXT = (".out", ".log", ".pwo")
+GONE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)               # 대상이 없다(권한 문제와 가른다)
+
+
+def inside(link, root):
+    """link 가 root 자신이나 그 위 폴더(조상)를 가리키는가. 경로 철자(대소문자, firmlink)가 아니라 파일 번호로 본다."""
+    try:
+        t = os.stat(link)
+    except OSError:
+        return False
+    a = os.path.realpath(root)
+    while True:
+        try:
+            s = os.stat(a)
+        except OSError:
+            return False
+        if (s.st_dev, s.st_ino) == (t.st_dev, t.st_ino):
+            return True
+        if os.path.dirname(a) == a:
+            return False
+        a = os.path.dirname(a)
+
+
 def find_outputs(paths):
-    out = []
-    for p in map(Path, paths):
-        if p.is_file():
-            out.append(p.resolve())
-        elif p.is_dir():
-            for root, _, files in os.walk(p):
-                out += [Path(root, f).resolve() for f in files
-                        if f.lower().endswith((".out", ".log", ".pwo")) and not f.startswith(".")]
+    """(출력 파일, 문제 목록). 심볼릭 링크인 하위 폴더도 따라 들어가되(링크 대상의 실제 경로에서 따로 훑어 경로가 길어지지
+    않는다), 같은 폴더·파일은 이름 철자와 상관없이 한 번만 읽고, 자기를 품은 폴더(조상)를 가리키는 링크는 따라가지 않는다.
+    문제 목록: broken(이름이 출력인데 대상이 없는 링크), dangling(그 밖에 대상이 없는 링크, 폴더 링크일 수 있다),
+    unreadable(권한 등으로 열지 못한 파일·폴더), loops(따라가지 않은 링크). 명령줄에 준 경로가 없거나 열 수 없거나
+    일반 파일이 아니면 멈춘다."""
+    out, dirs_seen, files_seen, bad_seen = [], set(), set(), set()
+    bad = {"broken": [], "dangling": [], "unreadable": [], "loops": []}
+
+    def no(q, e):                                               # 같은 곳을 링크·다른 철자로 여러 번 만나도 한 번만
+        try:
+            st = os.stat(q)
+            k = (st.st_dev, st.st_ino)
+        except OSError:
+            k = os.path.realpath(q)
+        if k not in bad_seen:
+            bad_seen.add(k)
+            bad["unreadable"].append(f"{q} ({e.strerror})")
+
+    def add(q):
+        try:
+            st = os.stat(q)
+        except OSError as e:
+            if os.path.islink(q) and e.errno in GONE:
+                bad["broken"].append(str(q))
+            else:
+                no(q, e)
+            return
+        if not stat.S_ISREG(st.st_mode):
+            return
+        if not os.access(q, os.R_OK):
+            no(q, PermissionError(errno.EACCES, os.strerror(errno.EACCES)))
+            return
+        if (st.st_dev, st.st_ino) not in files_seen:
+            files_seen.add((st.st_dev, st.st_ino))
+            out.append(Path(q).resolve())
+
+    def walk(top):
+        todo = [top]
+        while todo:
+            for root, dirs, files in os.walk(todo.pop(0), onerror=lambda e: no(e.filename, e)):
+                try:
+                    st = os.stat(root)
+                except OSError as e:
+                    no(root, e)
+                    dirs[:] = []
+                    continue
+                if (st.st_dev, st.st_ino) in dirs_seen:
+                    dirs[:] = []
+                    continue
+                dirs_seen.add((st.st_dev, st.st_ino))
+                keep = []
+                for d in sorted(dirs):
+                    q = os.path.join(root, d)
+                    if not os.path.islink(q):
+                        keep.append(d)
+                    elif inside(q, root):
+                        bad["loops"].append(q)
+                    else:
+                        todo.append(os.path.realpath(q))
+                dirs[:] = keep
+                for f in sorted(files):
+                    if f.startswith("."):
+                        continue
+                    q = os.path.join(root, f)
+                    if f.lower().endswith(OUT_EXT):
+                        add(q)
+                    elif os.path.islink(q):
+                        try:
+                            os.stat(q)
+                        except OSError as e:
+                            if e.errno in GONE:
+                                bad["dangling"].append(q)
+                            else:
+                                no(q, e)
+
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError as e:
+            if e.errno in GONE:
+                sys.exit(f"깨진 링크: {p}" if os.path.islink(p) else f"없는 경로: {p}")
+            sys.exit(f"열지 못한 경로: {p} ({e.strerror})")
+        if not os.access(p, os.R_OK | (os.X_OK if stat.S_ISDIR(st.st_mode) else 0)):
+            sys.exit(f"열지 못한 경로: {p} ({os.strerror(errno.EACCES)})")
+        if stat.S_ISDIR(st.st_mode):
+            walk(p)
+        elif stat.S_ISREG(st.st_mode):
+            add(p)
         else:
-            sys.exit(f"없는 경로: {p}")
-    return sorted(set(out))
+            sys.exit(f"일반 파일이 아니다: {p}")
+    return sorted(out), bad
+
+
+def run_sig(rs):
+    """출력 내용의 표지: 실행마다 시작 시각·에너지·시작 구조."""
+    return tuple((r.get("started"), r.get("energy_Ha"), r.get("start_key")) for r in rs)
+
+
+def printed(a, b):
+    """a 에 이미 찍힌 값이 b 에도 그대로 있는가. 뒤에 더 찍힌 것(원소별 기저 등)은 상관없다."""
+    if isinstance(a, dict):
+        return isinstance(b, dict) and all(printed(v, b.get(k)) for k, v in a.items() if v is not None)
+    if isinstance(a, list):
+        return isinstance(b, list) and len(b) >= len(a) and all(printed(v, w) for v, w in zip(a, b))
+    return a == b
+
+
+def continues(old, new):
+    """new 가 old 를 제자리에서 이어 쓴 것인가. 지난 scan 때 돌던 마지막 실행(끝 문구 없음)은 시작 시각이 같고 시작 구조가
+    같거나 아직 없었고 이미 찍힌 설정이 같으면 같은 실행이 끝난 것으로 본다(중간 에너지가 바뀌어도)."""
+    if not old or len(new) < len(old) or run_sig(new[:len(old) - 1]) != run_sig(old[:-1]):
+        return False
+    a, b = old[-1], new[len(old) - 1]
+    return run_sig([a]) == run_sig([b]) or (not a.get("ended") and a.get("started") is not None
+                                            and a.get("started") == b.get("started")
+                                            and a.get("start_key") in (None, b.get("start_key"))
+                                            and printed(a.get("settings") or {}, b.get("settings") or {}))   # 이미 찍힌 설정이 같다
+
+
+def first_start(path, limit=20000):
+    """출력 첫 실행의 시작 시각(parse_file 과 같은 글자). 앞부분만 읽는다."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh):
+                if n >= limit:
+                    break
+                if "PROGRAM STARTED AT" in line:
+                    return line.rstrip("\n").split("STARTED AT")[1].strip()
+                if "Program PWSCF" in line and "starts on" in line:
+                    return line.rstrip("\n").split("starts on")[1].strip()
+    except OSError:
+        pass
+    return None
+
+
+def related_changes(led, parsed):
+    """지정한 경로 밖의 장부 출력 가운데 함께 다시 읽을 것 {경로: 실행}. 장부를 만든 뒤 바뀐 출력만 본다. 이번에 읽은 바뀐
+    출력의 내용 전체나 앞 실행이 그 출력의 옛 내용과 같으면 그 내용이 이리로 왔을 수 있고, 이번에 읽은 출력의 옛 내용이 그
+    출력의 지금 내용(이나 그 앞 실행)과 같으면 그리로 갔을 수 있으므로 다시 읽는다. 다시 읽은 출력도 같은 식으로 사슬을
+    따라간다. 제 옛 내용과 같은 앞 실행(제자리에서 이어 돌거나 고친 것)으로는 찾지 않는다. 이번에 읽은 출력이 없어진 출력과
+    꼭 같으면 지금 내용이 그와 꼭 같은 다른 출력도 그 ID를 다투므로 읽는다. 갔을 곳과 다툴 곳은 첫 실행의 시작 시각이 같은
+    파일만 끝까지 읽는다. 함께 읽어야 한 폴더씩 scan해도 함께 scan한 것과 같아진다."""
+    groups = {}
+    for r in led["records"] + led.get("dropped", []):
+        groups.setdefault(r["file"], []).append(r)
+    for rs in groups.values():
+        rs.sort(key=lambda r: r["run_index"])
+    whole = {o for o, rs in groups.items() if [r["run_index"] for r in rs] == list(range(len(rs)))}
+    by_sig = {}
+    for o in sorted(whole):
+        by_sig.setdefault(run_sig(groups[o]), []).append(o)
+    lens = sorted({len(groups[o]) for o in whole})
+    changed = lambda f, runs: f not in groups or run_sig(runs) != run_sig(groups[f])
+    out, seen, cache, heads = {}, set(parsed), {}, {}
+
+    def head(start):                                            # 첫 실행의 시작 시각이 start 인, 바뀐 장부 출력
+        if not heads:
+            heads[None] = []
+            for o in sorted(groups):
+                if o not in parsed and absent(o) is None and stale(groups[o][0]):
+                    heads.setdefault(first_start(o), []).append(o)
+        return heads.get(start, ())
+
+    def now(o):                                                 # 바뀐 장부 출력의 지금 내용(아니면 None)
+        if o not in cache:
+            cache[o] = None
+            if absent(o) is None and stale(groups[o][0]):
+                try:
+                    cache[o] = parse_file(Path(o))
+                except OSError:
+                    pass
+        return cache[o]
+
+    def take(o, runs):
+        out[o] = runs
+        todo.append((o, runs))
+
+    todo = [(f, runs) for f, runs in sorted(parsed.items(), reverse=True) if runs and changed(f, runs)]
+    while todo:
+        f, runs = todo.pop()
+        own = groups.get(f, [])
+        on = continues(own, runs)
+        for n in lens:                                          # 이리로 왔을 곳: 옛 기록이 이 내용(앞 실행)과 같은 출력
+            if n > len(runs) or n < len(runs) and (on or run_sig(own[:n]) == run_sig(runs[:n])):
+                continue                                        # 잘라 낸 출력은 꼭 같은 다른 출력을 본다
+            cut = n == len(runs) and run_sig(own[:n]) == run_sig(runs)
+            for o in by_sig.get(run_sig(runs[:n]), ()):
+                if o not in seen:
+                    x = now(o)
+                    if cut and x and not any(p != o for p in by_sig.get(run_sig(x), ())):
+                        continue                                # 잘라 낸 출력에는 비었거나 옮겨 온 쌍둥이만 상관있다
+                    seen.add(o)
+                    if x is not None and changed(o, x) and (x or cut):   # 시각만 바뀐 파일은 표시만 남긴다
+                        take(o, x)
+        for m in by_sig.get(run_sig(runs), ()):                 # 지금 내용과 꼭 같던 출력이 없어졌다: 그 ID를 다툴 다른 출력도 읽는다
+            if m == f or not groups[m][0].get("started") or absent(m) != MISSING:
+                continue
+            for o in head(groups[m][0]["started"]):
+                x = None if o in seen or o in out else now(o)
+                if x and run_sig(x) == run_sig(runs) and changed(o, x):
+                    seen.add(o)
+                    take(o, x)
+        n = len(own)                                            # 그리로 갔을 곳: 지금 내용이 이 옛 내용으로 시작하는 출력
+        if not n or f not in whole or not own[0].get("started"):    # 제자리에서 이어 돌았어도 사본이 그리로 갔을 수 있다
+            continue
+        for o in head(own[0]["started"]):
+            if o in seen or o in out:
+                continue
+            x = now(o)
+            if x and run_sig(x[:n]) == run_sig(own) and changed(o, x) and (len(x) == n or run_sig(groups[o][:n]) != run_sig(own)):
+                seen.add(o)
+                take(o, x)
+    return out
+
+
+def relink(led, parsed, known):
+    """옮기거나 이름을 바꾼 출력을 찾는다. ({새 경로: 옛 경로}, {새 ID를 붙일 장부 경로: ("same"|"grown", 내용이 온 옛 경로)}).
+    크기와 모든 실행의 시작 시각·에너지·시작 구조가 옛 기록과 같은 파일만 그 기록의 ID를 잇는다. 옛 기록은 그 내용이
+    제자리를 떠났을 때만 내준다: 파일이 없어졌거나, 실행이 하나도 없거나, 다른 내용으로 바뀐 경우.
+    장부에 있던 경로의 내용이 다른 옛 기록과 꼭 같게 바뀌었으면 같은 자리에서 다시 돌린 계산일 수 없다. 그 경로는 그 기록을
+    잇고, 이을 수 없으면(그 내용이 제자리에 그대로 있거나 다른 파일이 이었으면) 사본으로 보고 새 ID를 붙인다. 어느 쪽이든
+    그 경로의 옛 내용은 자리를 내준 것이라 꼭 같은 다른 파일이 잇는다(옛 폴더를 비켜 두고 새 폴더를 그 이름으로 옮긴 경우,
+    맞바꾼 경우). 제 옛 내용 뒤에 실행이 더 붙은 경로는 그런 기록과 이을 때만 옛 내용을 내주고, 아니면 제자리에서 이어 돈
+    것으로 보고 ID를 둔다(그런 경로가 정해질 때까지 그 옛 내용을 원할 수 있는 다른 경로는 기다린다). 돌던 마지막 실행이 끝난
+    것도 이어 돈 것이다. 다른 옛 기록 뒤에 실행이 더 붙은 내용으로 바뀐 경로는 다른 계산을 가져와 이어 돈 것이라 새 ID를
+    붙이고 옛 내용을 내준다(맞바꾸거나 복사해 덮어쓴 뒤 이어 돌린 경우). 다만 제 옛 내용도 그 앞부분과 같으면 뒷 실행만 다시
+    돌린 것이다. 제 옛 내용의 앞부분만 남은(뒤 실행을 잘라 낸) 경로는 그 내용과 꼭 같은 다른 출력이 없어지거나 다른 옛 기록과
+    꼭 같게 바뀌지 않았고 옛 내용 전체가 다른 출력에 가 있지 않으면 ID를 둔다. 그 밖에 어느 옛 기록과도 같지 않게 바뀐 경로는 다시 돌린 계산으로
+    보고 ID를 그대로 두며, 그 옛 내용은 아무도 가져가지 않는다(사본을 두고 다시 돌린 경우).
+    내용이 같은 후보가 여럿이면 차례로 가린다: 파일 이름이 같은 것, 자리를 내준 옛 내용(없어진 파일보다 먼저), 끝에서부터
+    경로 조각(폴더 이름)이 더 많이 같은 것, 이번에 이은 다른 파일들과 같은 폴더 짝(proj → proj_laptop)인 것, 수정 시각이
+    기록과 같은 것. 장부 경로가 새 파일보다 먼저이고, 장부 경로가 아직 고를 수 있는 후보는 새 파일이 가져가지 못한다.
+    그래도 가리지 못하면 장부 경로와, 잇지 않으면 장부에서 빠질 옛 내용은 경로 이름 차례로 앞선 짝과 잇는다(내용이 같으니
+    값은 같다). 그런 옛 내용은 꼭 같은 내용의 새 파일이 가장 나은 후보가 아니어도 잇는다. 없어진 파일 사이에서 가리지 못한
+    새 파일은 잇지 않는다."""
+    sig = run_sig
+    groups = {}
+    for r in led["records"] + led.get("dropped", []):
+        groups.setdefault(r["file"], []).append(r)
+    for rs in groups.values():
+        rs.sort(key=lambda r: r["run_index"])
+    whole = {o for o, rs in groups.items() if [r["run_index"] for r in rs] == list(range(len(rs)))}
+    by_sig = {}
+    for o in sorted(whole):
+        by_sig.setdefault(sig(groups[o]), []).append(o)
+    left = {f for f, runs in parsed.items() if runs and f in known and sig(groups[f]) != sig(runs)}
+    grew = {f for f in left if continues(groups[f], parsed[f])}   # 제자리에서 이어 돈 듯한 출력: 잇지 못하면 ID를 둔다
+    fresh = {f for f, runs in parsed.items() if runs and f not in known}
+    st = {f: os.stat(f) for f in left | fresh}
+    missing = {o for o in whole if o not in parsed and absent(o) == MISSING}
+    emptied = {o for o in whole if o in parsed and not parsed[o]}
+    exact = lambda f: [o for o in by_sig.get(sig(parsed[f]), []) if o != f and groups[o][0].get("size") in (None, st[f].st_size)]
+    moved_in = lambda o: o in left and any(p != o for p in by_sig.get(sig(parsed[o]), []))   # 다른 옛 기록과 꼭 같게 바뀌었다
+    hold = {}                                                   # 지금 내용마다 그 내용을 가진 바뀐 출력과 새 출력
+    for f in sorted(left | fresh):
+        hold.setdefault(sig(parsed[f]), []).append(f)
+    cut = {f for f in left - grew if sig(groups[f][:len(parsed[f])]) == sig(parsed[f])   # 제자리에서 뒤 실행을 잘라 냈다: 꼭 같은
+           and not any(o in missing or o in emptied or moved_in(o) for o in exact(f))   # 다른 출력이 떠나지 않았고 옛 내용 전체가
+           and not any(g != f for g in hold.get(sig(groups[f]), ()))}                  # 다른 곳에 가지 않았으면 ID를 둔다
+    parts = {}
+    want, fixed, users, root_users = {}, {}, {}, {}             # 후보, 짝마다 변하지 않는 점수, 거꾸로 찾기
+    ranks = {}                                                  # 대상마다 후보를 변하지 않는 점수 무리로 나눠 높은 차례로
+    for f in sorted((left - cut) | fresh):
+        cs = exact(f)
+        if not cs:
+            continue
+        want[f] = cs
+        b = parts[f] if f in parts else parts.setdefault(f, Path(f).parts)
+        rank = {}
+        for o in cs:
+            a = parts[o] if o in parts else parts.setdefault(o, Path(o).parts)
+            k = 0
+            while k < min(len(a), len(b)) and a[-1 - k] == b[-1 - k]:
+                k += 1
+            root = (a[:len(a) - k], b[:len(b) - k])            # 끝에서부터 같은 조각 앞의 두 폴더
+            fixed[o, f] = (k > 0, k, root)
+            rank.setdefault((k > 0, o in left, k), []).append(o)
+            users.setdefault(o, set()).add(f)
+            root_users.setdefault(root, set()).add(f)
+        ranks[f] = sorted(rank.items(), reverse=True)
+    same_time = lambda f, o: st[f].st_mtime_ns == groups[o][0].get("mtime_ns")
+    gone = missing | emptied | left                             # 기록한 내용이 제자리에 없을 수 있는 경로
+    lens = sorted({len(groups[o]) for o in whole}, reverse=True)
+    copied = {f: ("same", next((o for o in want[f] if o not in gone), want[f][0]))
+              for f in sorted((left - grew) & set(want))}      # 다른 옛 기록과 꼭 같게 바뀐 경로: 다시 돌린 계산이 아니다
+    for f in sorted(left - grew - cut - set(want)):                   # 다른 옛 기록 뒤에 실행이 더 붙은 경로: 옮기거나 복사한 뒤 이어 돌렸다
+        runs, own = parsed[f], groups[f]
+        for n in (n for n in lens if n < len(runs)):             # 장부에 있는 기록 길이만 본다
+            p = sorted((o for o in by_sig.get(sig(runs[:n]), []) if o != f), key=lambda o: (o not in gone, o))
+            if p:                                               # 제 옛 내용도 그 앞부분과 같으면 제자리에서 뒷 실행만 다시 돌린 것이다
+                if sig(own[:n]) != sig(runs[:n]) and any(r.get("started") is not None for r in runs[:n]):
+                    copied[f] = ("grown", p[0])
+                break
+    spill = emptied | set(copied)                               # 잇지 않으면 장부에서 빠질 옛 내용
+    moved, taken, roots = {}, set(), {}
+    usable = lambda f, o: o not in taken and (o in missing or o in spill)
+
+    def fit(f, o):
+        same_name, k, root = fixed[o, f]
+        return same_name, o in left, k, roots.get(root, 0)
+
+    def link(f, o):
+        moved[f] = o
+        taken.add(o)
+        r = fixed[o, f][2]
+        roots[r] = roots.get(r, 0) + 1
+        new_roots.add(r)
+
+    def pick(fs, o):                                            # 가장 나은 대상, 같으면 경로 이름 차례로 앞선 것
+        key = lambda f: (f in left, fit(f, o), same_time(f, o))
+        top = max(map(key, fs))
+        return min(f for f in fs if key(f) == top)
+    def waiting(wait):                                          # 기다려야 하는 대상: wait 의 경로를 후보로 둔 것
+        return {f for f in open_ if not wait.isdisjoint(want[f])} if wait else set()
+
+    def step(wait, only=None):                                  # 한 차례 잇기. wait 의 경로가 정해질 때까지 그 옛 내용을 원하는 쪽은 기다린다
+        held = {o for f, cs in open_.items() if f in left for o in cs if o not in taken}   # 새 파일이 아직 가져가지 못하는 후보
+        waits = waiting(wait) if only is None else set(open_) - only
+        waits = waits.__contains__
+        claims, add = {}, {}
+        for f, w in best.items():
+            if len(w) == 1 and not waits(f) and (f in left or w[0] not in held):
+                claims.setdefault(w[0], []).append(f)
+        for o, fs in claims.items():
+            key = lambda f: (f in left, score[f], same_time(f, o))
+            top = max(map(key, fs))
+            w = [f for f in fs if key(f) == top]
+            if len(w) == 1:
+                add[w[0]] = o
+        for f, o in add.items():
+            link(f, o)
+        if not add:                                             # 장부 경로는 다시 돌린 계산일 수 없으니 가리지 못해도 잇는다
+            pairs = sorted((len(best[f]), f, o) for f in best if f in left and not waits(f) for o in best[f])
+            pairs.sort(key=lambda p: (score[p[1]], same_time(p[1], p[2])), reverse=True)
+            for _, f, o in pairs:
+                if f not in moved and o not in taken:
+                    add[f] = o
+                    link(f, o)
+        for wide in (False, True):                              # 잇지 않으면 빠질 옛 내용: 가장 나은 후보인 파일, 그다음 후보인 파일
+            if add:
+                break
+            for o in sorted(spill - taken):
+                fs = [f for f, cs in (open_ if wide else best).items()
+                      if o in cs and f not in moved and not waits(f) and (f in left or o not in held)]
+                if fs:
+                    f = pick(fs, o)
+                    add[f] = o
+                    link(f, o)
+        return add
+
+    open_, best, score, dirty, new_roots = {}, {}, {}, set(want), set()
+    while True:
+        avail = (missing | spill) - taken                       # usable 과 같다
+        for f in sorted(dirty):                                 # 후보나 점수가 바뀐 대상만 다시 본다
+            cs = [o for o in want[f] if o in avail] if f not in moved else []
+            if cs:                                              # 점수는 앞 세 자리가 가장 높은 무리 안에서 같은 폴더 짝 수로 가린다
+                top, fixed3 = next(([o for o in os_ if o in avail], k3) for k3, os_ in ranks[f] if any(o in avail for o in os_))
+                rs = [roots.get(fixed[o, f][2], 0) for o in top]
+                score[f] = fixed3 + (max(rs),)
+                open_[f], best[f] = cs, [o for o, r in zip(top, rs) if r == score[f][3]]
+            else:
+                open_.pop(f, None)
+                best.pop(f, None)
+        wait = {p for p in grew if p in want and p not in moved                  # 아직 내줄 수 있는 후보가 있는 경로만
+                and any(o not in taken and (o in missing or o in spill or o in grew) for o in want[p])}
+        new_roots.clear()
+        add = step(wait)                                        # wait: 정해지면 옛 내용을 내줄 수 있는 경로
+        if not add and waiting(wait):                           # 기다리기만 하고 아무도 잇지 못하면 기다림을 받는 경로부터,
+            add = step(set(), only=wait) or step(set())         # 그래도 없으면 모두 기다리지 않고 한 번 더 본다
+        if not add:                                             # 뒤 실행만 잘라 낸 듯하고 아무도 옛 내용을 가져가지 않은 경로는 ID를 둔다
+            return moved, {f: v for f, v in copied.items() if f not in moved
+                           and not (f not in taken and sig(groups[f][:len(parsed[f])]) == sig(parsed[f]))}
+        spill |= set(add) & grew                                # 이어 돈 듯했지만 다른 출력을 이었다: 옛 내용이 자리를 내줬다
+        gone_now = set(add.values())                            # 가장 나은 후보를 잃은 대상만 다시 본다(나머지는 점수가 그대로다)
+        dirty = (set(add) | {g for o in gone_now for g in users.get(o, ()) if o in best.get(g, ())}
+                 | {g for o in set(add) & grew for g in users.get(o, ())}
+                 | {g for r in new_roots for g in root_users.get(r, ())})
 
 
 # ---------------------------------------------------------------- 장부
 
 def load(path, check=True):
-    with open(path, encoding="utf-8") as fh:
-        led = json.load(fh)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            led = json.load(fh)
+    except FileNotFoundError:
+        sys.exit(f"장부가 없다: {path} (먼저 scan 으로 만든다)")
+    except OSError as e:
+        sys.exit(f"장부를 읽지 못했다: {path} ({e.strerror})")
+    except ValueError:                                          # JSON이 아니거나 UTF-8이 아니다
+        led = None
+    if not (isinstance(led, dict) and isinstance(led.get("records"), list) and isinstance(led.get("derived"), list)):
+        sys.exit(f"장부가 아니다: {path} (scan 으로 만든 JSON 장부를 넘긴다. 인자 순서를 확인)")
     if check and (msg := mark_stale(led)):
         refresh(led)
         print("주의: " + "; ".join(msg) + "\n", file=sys.stderr)
@@ -1480,9 +1881,12 @@ def load(path, check=True):
 
 def save(led, path):
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(led, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(led, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except OSError as e:
+        sys.exit(f"장부를 쓰지 못했다: {path} ({e.strerror})")
 
 
 def table(head, rows):
@@ -1493,6 +1897,7 @@ def table(head, rows):
 
 def cmd_scan(a):
     led = load(a.ledger, check=False) if os.path.exists(a.ledger) else {"records": [], "derived": []}
+    pre = json.loads(json.dumps(led))                           # 바뀐 차이값을 알릴 때 비교할 scan 전 장부
     old = {(r["file"], r["run_index"]): r for r in led["records"]}
     dropped = {(r["file"], r["run_index"]): r for r in led.get("dropped", [])}
     nxt = max([led.get("next_id", 1)] + [1 + int(r["id"][1:]) for r in led["records"] + led.get("dropped", [])]
@@ -1506,27 +1911,60 @@ def cmd_scan(a):
             pass
     known = {r["file"] for r in led["records"] + led.get("dropped", [])}
     files = []
-    for f in find_outputs(a.paths):
+    found, bad = find_outputs(a.paths)
+    for f in found:
         if str(f) not in known:
             st = f.stat()
             f = Path(inode.get((st.st_dev, st.st_ino), f))
         files.append(f)
     files = sorted(set(files))
-    rescanned = {str(f) for f in files}
+    parsed = {}
+    for f in files:
+        try:
+            parsed[str(f)] = parse_file(f)
+        except OSError as e:
+            bad["unreadable"].append(f"{e.filename or f} ({e.strerror})")
+    files = [f for f in files if str(f) in parsed]
+    more = related_changes(led, parsed)                         # 지정한 경로 밖에서 바뀐, 이어질 수 있는 장부 출력
+    parsed.update(more)
+    files = sorted(set(files) | {Path(o) for o in more})
+    moved, copied = relink(led, parsed, known)                  # {새 경로: 옛 경로}, {새 ID를 붙일 장부 경로: 같은 내용의 옛 경로}
+    replaced = {f for f in moved if f in known} | set(copied)   # 다른 계산이 들어온 경로: 옛 내용을 다른 데서 찾지 못하면 빠진다
+    lost = {r["id"]: r["file"] for r in led["records"] + led.get("dropped", [])
+            if r["file"] in replaced and r["file"] not in moved.values()}
+    srcs = {moved.get(str(f), str(f)) for f in files if str(f) not in copied}
+    at = {}                                                     # 고치기 전 장부의 {경로: ID}
+    for r in led["records"] + led.get("dropped", []):
+        at.setdefault(r["file"], []).append(r["id"])
+    rescanned = set(parsed) | set(moved.values())
     recs = [r for r in led["records"] if r["file"] not in rescanned]
-    skipped, changed, held = 0, [], 0
+    skipped, changed, held, kept = 0, [], 0, set()
     had = {r["file"] for r in led["records"]}
     for f in files:
-        runs = parse_file(f)
+        runs = parsed[str(f)]
+        src = moved.get(str(f), str(f))                         # 옮긴 출력은 옛 경로의 ID를 이어받는다
+        how, twin = copied.get(str(f), (None, None))
+        if how:                                                 # 사본이거나 옮기면서 바뀐 출력: 새 ID
+            src = None
+        came = f"장부의 {twin}와(과) 같은 출력" if how == "same" else f"옛 {twin}의 출력 뒤에 실행이 더 붙은 것"
+        ids = sorted((i for i, x in lost.items() if x == str(f)), key=lambda x: int(x[1:]))
+        if ids:
+            what = f"옛 {src}의 출력" if src else came
+            changed.append(f"{', '.join(ids)}: {f.name}에 다른 계산({what})이 들어와 이 실행은 장부에서 빠진다")
+        if src is not None and src != str(f):
+            changed.append(f"{', '.join(sorted(at.get(src, []), key=lambda x: int(x[1:])))}: 출력을 옮긴 것으로 보고 ID를 "
+                           f"그대로 둔다({src} → {f})")
         skipped += not runs
+        fresh_ids = []
         for i, r in enumerate(runs):
             r["file"] = str(f)
             r["run_index"] = i
-            if (r["file"], i) in dropped:                       # drop 으로 뺀 계산은 다시 넣지 않는다
+            if (src, i) in dropped:                             # drop 으로 뺀 계산은 다시 넣지 않는다
                 held += 1
-                was = dropped[(r["file"], i)]
-                if (was["energy_Ha"], was["status"], was.get("start_key")) != (r["energy_Ha"], r["status"], r["start_key"]):
-                    changed.append(f"{was['id']}: drop 으로 뺀 뒤 {f.name}의 이 실행이 바뀌었다({LABEL[was['status']]} "
+                was = dropped[(src, i)]
+                kept.add(was["id"])
+                if not same_run(was, r, key=True):
+                    changed.append(f"{was['id']}: drop 으로 뺀 뒤 {f.name}의 이 실행이 바뀌었다({LABEL[base(was)]} "
                                    f"{was['energy_Ha']} → {LABEL[r['status']]} {r['energy_Ha']}). 새 계산을 쓰려면 "
                                    f"drop --restore {was['id']}")
                 r["id"] = was["id"]                             # 되살리면 지금 파일의 값이 돌아온다
@@ -1535,50 +1973,83 @@ def cmd_scan(a):
                 was.clear()
                 was.update(r)
                 continue
-            prev = old.get((r["file"], i))
+            prev = old.get((src, i))
             if prev:
                 r["id"] = prev["id"]
-                if (prev["energy_Ha"], prev["status"]) != (r["energy_Ha"], r["status"]):
-                    changed.append(f"{r['id']}: {LABEL[prev['status']]} {prev['energy_Ha']} → "
+                if not same_run(prev, r):
+                    changed.append(f"{r['id']}: {LABEL[base(prev)]} {prev['energy_Ha']} → "
                                    f"{LABEL[r['status']]} {r['energy_Ha']}")
             else:
                 r["id"] = f"r{nxt}"
                 nxt += 1
-                if str(f) in had:
+                fresh_ids.append(r["id"])
+                if src in had:
                     changed.append(f"{r['id']}: {f.name}에 새 실행이 생겼다({i + 1}번째). 이 파일의 앞 실행을 쓰는 "
                                    "차이값은 새 ID로 고친다")
             r["mtime"] = datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="seconds")
             r.update(stamp(f))
             recs.append(r)
-    for r in recs:
-        if r["file"] not in rescanned and not os.path.exists(r["file"]):
-            r["status"] = worst(r["status"], "check")
-            if "원본 파일이 없다" not in r["reasons"]:
-                r["reasons"].append("원본 파일이 없다")
-                changed.append(f"{r['id']}: 원본 파일이 없다({r['file']})")
-    gone = {r["id"] for r in led["records"]} - {r["id"] for r in recs}
-    changed += [f"{i}: 파일에서 이 실행이 사라졌다" for i in sorted(gone)]
+        if how and fresh_ids:
+            changed.append(f"{', '.join(fresh_ids)}: {f.name}에 {came}이 들어와 새 ID를 붙인다")
+    vanished = {r["id"] for r in led.get("dropped", []) if r["id"] not in kept and r["file"] in srcs}  # 다시 읽은 파일에 없는 뺀 실행
+    gone = ({r["id"] for r in led["records"]} - {r["id"] for r in recs} - set(lost)) | vanished
+    changed += [f"{i}: 파일에서 이 실행이 사라졌다" for i in sorted(gone, key=lambda x: int(x[1:]))]
+    if "dropped" in led:
+        led["dropped"] = [r for r in led["dropped"] if r["id"] not in lost and r["id"] not in vanished]
     led["next_id"] = nxt                                        # 사라진 ID를 다른 계산에 다시 주지 않는다
     led["records"] = sorted(recs, key=lambda r: int(r["id"][1:]))
     led["updated"] = datetime.now().isoformat(timespec="seconds")
     changed += mark_stale({"records": [r for r in led["records"] if r["file"] not in rescanned]})
-    changed += refresh(led)
+    changed += refresh(led, judged(pre, rescanned))             # 다시 읽은 계산은 표시가 붙기 전과 비교한다
     save(led, a.ledger)
     print_ledger(led, only=None)
     if skipped:
         print(f"\nCP2K·QE(pw.x) 출력이 아닌 파일 {skipped}개는 건너뜀")
+    few = lambda xs: ", ".join(xs[:10]) + (f" 외 {len(xs) - 10}개" if len(xs) > 10 else "")
+    bad = {k: list(dict.fromkeys(v)) for k, v in bad.items()}  # 링크 여럿으로 같은 곳에 닿았을 때
+    if bad["unreadable"]:
+        print(f"\n**열지 못한 파일·폴더 {len(bad['unreadable'])}개(장부에 넣지 못했다):** " + few(bad["unreadable"]))
+    if bad["broken"]:
+        print(f"\n가리키는 파일이 없는 링크 {len(bad['broken'])}개는 읽지 못함: " + few(bad["broken"]))
+    if bad["dangling"]:
+        print(f"\n그 밖에 가리키는 곳이 없는 링크 {len(bad['dangling'])}개(폴더 링크였다면 그 아래 출력은 읽지 못했다): "
+              + few(bad["dangling"]))
+    if bad["loops"]:
+        print(f"\n자기를 품은 폴더를 가리키는 링크 {len(bad['loops'])}개는 따라가지 않음: " + few(bad["loops"]))
     if held:
         print(f"\ndrop 으로 뺀 계산 {held}개는 다시 넣지 않음(되살리기: drop --restore)")
+    if more:
+        print(f"\n지정한 경로 밖에서 장부를 만든 뒤 바뀐 출력 {len(more)}개도 다시 읽었다(이번 출력과 내용이 이어진다): "
+              + few(sorted(more)))
     if changed:
         print("\n지난 검사 뒤 바뀐 계산:\n- " + "\n- ".join(changed))
 
 
-def refresh(led):
-    """차이값을 지금 장부로 다시 판정한다. 값이나 상태가 바뀐 차이값을 돌려준다."""
+def judged(led, plain=()):
+    """장부의 차이값마다 (값, 상태). plain 에 든 경로의 계산은 잠깐의 표시를 걷어 낸 상태로 본다."""
+    ids = {}
+    for r in led["records"]:
+        if r["file"] in plain:
+            r = dict(r, status=base(r), reasons=[x for x in r["reasons"] if x not in TRANSIENT])
+        ids[r["id"]] = r
+    out = {}
+    for d in led["derived"]:
+        if all(t["id"] in ids for t in d["terms"]):
+            e = evaluate(d["name"], d["kind"], d["terms"], d["per"], ids)
+            out[d["name"]] = (e["value_eV"], e["status"])
+        else:
+            out[d["name"]] = (None, "unusable")
+    return out
+
+
+def refresh(led, prior=None):
+    """차이값을 지금 장부로 다시 판정한다. 값이나 상태가 바뀐 차이값을 돌려준다(prior 가 있으면 그것과 비교)."""
     ids = {r["id"]: r for r in led["records"]}
     changed = []
     for d in led["derived"]:
         before = (d.get("value_eV"), d.get("status"))
+        if prior and d["name"] in prior:
+            before = prior[d["name"]]
         gone = [t["id"] for t in d["terms"] if t["id"] not in ids]
         if gone:
             d.update(value_eV=None, status="unusable", reasons=[f"재료가 된 계산 {', '.join(gone)}이(가) 장부에 없다"],
@@ -1613,12 +2084,72 @@ def stale(r):
 
 
 STALE = "장부를 만든 뒤 원본 파일이 바뀌었다. scan 을 다시 실행"
+MISSING = "원본 파일이 없다"
+NOREAD = "원본 파일을 열지 못한다"
+BACK = "원본 파일이 다시 있다. scan 을 다시 실행"
+TRANSIENT = (MISSING, NOREAD, BACK, STALE)                     # 다시 scan하면 거두는 표시
+
+
+def absent(path):
+    """원본 파일을 확인할 수 없는 까닭(MISSING, NOREAD). 있으면 None."""
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        return MISSING if e.errno in GONE else NOREAD
+    return NOREAD if stat.S_ISREG(st.st_mode) and not os.access(path, os.R_OK) else None
+
+
+def base(r):
+    """잠깐의 표시(없다·열지 못한다·바뀌었다)가 붙기 전 상태. 모르면 지금 상태."""
+    return r.get("status_before_missing") or r["status"]
+
+
+def same_run(old, new, key=False):
+    """다시 읽은 실행이 장부에 적힌 것과 같은가(에너지·상태, key 면 시작 구조까지). 없다·열지 못한다·바뀌었다 같은
+    잠깐의 표시는 바뀐 것으로 보지 않는다. 그 전 상태를 모르면 새로 사용 불가가 된 것만 바뀐 것으로 본다."""
+    if old["energy_Ha"] != new["energy_Ha"] or (key and old.get("start_key") != new.get("start_key")):
+        return False
+    base = old.get("status_before_missing")
+    if base is None and any(x in old["reasons"] for x in TRANSIENT):
+        return new["status"] != "unusable" or old["status"] == "unusable"
+    return (base or old["status"]) == new["status"]
 
 
 def mark_stale(led):
+    """원본 출력이 바뀌었거나 없어진(열지 못하는) 계산을 확인 필요로 낮추고, 돌아오면 원래 상태로 되돌린다.
+    모든 명령이 장부를 읽을 때 부른다."""
     out = []
     for r in led["records"]:
-        if STALE not in r["reasons"] and stale(r):
+        why = absent(r["file"])
+        flag = [x for x in r["reasons"] if x in (MISSING, NOREAD)]
+        if why:
+            if flag != [why]:
+                if not any(x in r["reasons"] for x in TRANSIENT):   # 바뀌었다 표시가 먼저 있으면 그때 적어 둔 상태를 둔다
+                    r["status_before_missing"] = r["status"]
+                for x in flag:
+                    r["reasons"].remove(x)
+                r["status"] = worst(r["status"], "check")
+                r["reasons"].append(why)
+                out.append(f"{r['id']}: {why}({r['file']})")
+        elif flag:                                              # 파일이 돌아왔다
+            for x in flag:
+                r["reasons"].remove(x)
+            if stale(r):                                        # 적어 둔 상태는 바뀌었다 표시의 원래 상태로 남긴다
+                if STALE not in r["reasons"]:
+                    r["status"] = worst(r["status"], "check")
+                    r["reasons"].append(STALE)
+                out.append(f"{r['id']}: {STALE}({os.path.basename(r['file'])})")
+            elif before := r.pop("status_before_missing", None):
+                if STALE in r["reasons"]:                       # 기록과 같은 파일이 돌아왔다
+                    r["reasons"].remove(STALE)
+                r["status"] = before
+                out.append(f"{r['id']}: 원본 파일이 다시 있다({r['file']})")
+            else:                                               # 옛 버전이 남긴 표시: 원래 상태를 모른다
+                r["reasons"].append(BACK)
+                out.append(f"{r['id']}: {BACK}({os.path.basename(r['file'])})")
+        elif STALE not in r["reasons"] and stale(r):
+            if BACK not in r["reasons"]:                        # 다시 읽을 때 진짜 바뀐 것만 알리려고 원래 상태를 적어 둔다
+                r["status_before_missing"] = r["status"]
             r["status"] = worst(r["status"], "check")
             r["reasons"].append(STALE)
             out.append(f"{r['id']}: {STALE}({os.path.basename(r['file'])})")
@@ -1667,14 +2198,14 @@ def print_ledger(led, only):
     recs = pick(led, only)
     root = common_root(recs)
     print(f"기준 폴더: {root}\n")
-    rows = []
+    rows, tw_of = [], twin_ids(led["records"])
     for r in recs:
         e = "-" if r["energy_Ha"] is None else f"{r['energy_Ha']:.8f}"
         rows.append([r["id"], f"{os.path.relpath(r['file'], root)}:{r['energy_line'] or '-'}",
                      r["run_type"] or "?", composition(r["elements"]) or r["natoms"] or "?", e, LABEL[r["status"]],
                      "; ".join(r["reasons"] + r["notes"] + (
-                         [f"{', '.join(tw)}와(과) 시작 구조·설정이 같음: 독립된 계산이 아닐 수 있음"]
-                         if (tw := twins(r, led["records"])) else [])) or "-"])
+                         [f"{tw}와(과) 시작 구조·설정이 같음: 독립된 계산이 아닐 수 있음"]
+                         if (tw := tw_of.get(r["id"])) else [])) or "-"])
     print(table(["ID", "파일:행", "종류", "조성", "에너지 (Ha)", "상태", "이유·메모"], rows))
     c = {k: sum(r["status"] == k for r in recs) for k in RANK}
     print(f"\n계산 {len(recs)}개: " + ", ".join(f"{LABEL[k]} {v}" for k, v in c.items()))
@@ -1708,8 +2239,28 @@ def same_start(a, b):
                 and a["run_type"] == b["run_type"] and core(a) == core(b))
 
 
-def twins(r, recs):
-    return [x["id"] for x in recs if same_start(r, x)]
+def twin_ids(recs, show=5):
+    """{ID: 시작 구조·설정이 같은 다른 ID들을 적은 글(장부 차례, show 개를 넘으면 'rA, … 외 N개')}.
+    same_start 와 같은 판정을 시작 구조·실행 종류가 같은 무리 안에서 한 번씩만 한다."""
+    core = lambda r: {k: v for k, v in r["settings"].items() if k not in ("optimizer", "opt_limits")}
+    found = {}
+    for x in recs:
+        if not x["start_key"]:
+            continue
+        reps, c = found.setdefault((x["start_key"], x["run_type"]), []), core(x)
+        for rc, ids in reps:
+            if rc == c:
+                ids.append(x["id"])
+                break
+        else:
+            reps.append((c, [x["id"]]))
+    out = {}
+    for reps in found.values():
+        for _, ids in reps:
+            for i in ids if len(ids) > 1 else ():
+                o = [j for j in ids[:show + 1] if j != i][:show]
+                out[i] = ", ".join(o) + (f" 외 {len(ids) - 1 - len(o)}개" if len(ids) - 1 > len(o) else "")
+    return out
 
 
 def composition(el):
@@ -4090,12 +4641,112 @@ def audit_text(text, is_tex, off, path, E, results, unread):
                             "detail": why, "context": ctx[:200]})
 
 
+PANDOC = "pandoc {} -t markdown -o paper.md 로 바꾼다"
+DOCS = [  # (첫 바이트, 글로 읽히는 파일이면 봐줄지, 무엇, 어떻게)
+    (rb"PK\x03\x04", False, "Word(.docx)·ODT 같은 압축 문서", PANDOC),
+    (rb"%PDF-\d\.\d", True, "PDF", "PDF 대신 원본(.tex, .docx 등)을 넘긴다"),
+    (rb"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", False, "옛 Word(.doc)·HWP 문서",
+     "Word에서 .docx로 저장해 pandoc으로 바꾸거나, 한글에서 텍스트(UTF-8)로 저장한다"),
+    (rb"HWP Document File", True, "HWP 문서", "한글에서 텍스트(UTF-8)로 저장한다"),
+    (rb"\{\\rtf1", False, "RTF 문서", PANDOC)]
+BOMS = [(codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"), (codecs.BOM_UTF8, "utf-8-sig"),
+        (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
+
+
+def wide(b):
+    """BOM 없는 UTF-16·UTF-32를 NUL 바이트 자리로 짐작한다. 아니면 None."""
+    h = b[:4096]
+    n = len(h) // 4
+    if not n:
+        return None
+    c = [h[k::4].count(0) for k in range(4)]
+    if c[2] > 0.9 * n and c[3] > 0.9 * n:                       # BMP 글자는 UTF-32의 위 두 바이트가 0
+        return "utf-32-le"
+    if c[0] > 0.9 * n and c[1] > 0.9 * n:
+        return "utf-32-be"
+    odd, even = c[1] + c[3], c[0] + c[2]                        # ASCII 글자는 UTF-16의 한 바이트가 0
+    if odd > 2 * even and odd > n / 2:
+        return "utf-16-le"
+    if even > 2 * odd and even > n / 2:
+        return "utf-16-be"
+    return None
+
+
+def decode(b, codec, path):
+    """(글, 설명). 읽지 못한 글자는 바꿔 읽고 그 수를 설명에 적는다."""
+    try:
+        return b.decode(codec), None
+    except UnicodeError:
+        pass
+    try:
+        text = b.decode(codec, errors="replace")
+    except (UnicodeError, LookupError):
+        sys.exit(f"{path}: {codec}로 읽지 못했다. --encoding 을 바꿔 다시 실행")
+    return text, f"{codec}로 읽지 못한 글자 {text.count(chr(0xFFFD))}개를 바꿔 읽었다"
+
+
+def read_manuscript(path, enc):
+    """원고 글과, 인코딩을 짐작했거나 읽지 못한 글자가 있으면 그 설명. BOM이 있으면 그것을 따르고(--encoding 보다 먼저),
+    없으면 --encoding, 그것도 없으면 UTF-8, 안 되면 CP949로 읽는다. CP949는 ASCII 바이트를 한글의 둘째 바이트로 삼키지
+    않거나, 삼킨 수의 10배 이상 한글이 있을 때만 받는다(아니면 Latin-1 같은 다른 인코딩일 수 있어 UTF-8로 바꿔 읽는다). 문서 파일(docx·PDF·HWP)은 글로 바꿔
+    넘기라고 하고 멈춘다. 줄 끝(CRLF, CR)은 LF로 맞춘다."""
+    try:
+        b = Path(path).read_bytes()
+    except OSError as e:
+        sys.exit(f"원고를 읽지 못했다: {path} ({e.strerror})")
+    def text_like(codecs_):
+        """첫 바이트가 문서 서명인데 실제로는 글 파일인가(첫 줄이 '%PDF-1.5 …' 주석인 .tex 등). 어떤 바이트든 풀리는
+        인코딩(latin-1 등)도 있으므로, 풀린 글에 제어 문자가 없고 PDF 구조(끝의 startxref·%%EOF, endobj)가 없어야 한다."""
+        if b"\x00" in b[:4096] or b"endobj" in b or re.search(rb"startxref|%%EOF", b[-2048:]):
+            return False
+        for c in codecs_:
+            try:
+                return not re.search(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]", b.decode(c))
+            except (UnicodeError, LookupError):
+                pass
+        return False
+    for magic, lenient, what, how in DOCS:
+        if re.match(magic, b) and not (lenient and text_like([enc] if enc else ["utf-8", "cp949"])):
+            sys.exit(f"{path}: {what}는 읽지 않는다. 글 파일로 바꿔 다시 넘긴다({how.format(Path(path).name)})")
+    bom = next((e for m, e in BOMS if b.startswith(m)), None)
+    if bom or enc:
+        text, note = decode(b, bom or enc, path)
+        w = None if bom else wide(b)
+        used = enc
+        if enc in ("utf-16", "utf-32"):                         # BOM이 없으면 파이썬이 고른 바이트 순서로 읽는다
+            used = enc + ("-le" if b"A\x00\x00\x00"[:2 if enc == "utf-16" else 4].decode(enc) == "A" else "-be")
+        if w and codecs.lookup(w).name != used:
+            note = f"{note}; NUL 바이트 자리로 보아 {w}일 수 있다" if note else f"NUL 바이트 자리로 보아 {w}일 수 있다"
+    elif b"\x00" in b[:4096]:
+        w = wide(b)
+        sys.exit(f"{path}: BOM 없는 {w.upper()}로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding {w} 로 지정한다" if w
+                 else f"{path}: 글 파일이 아니다(NUL 바이트가 있다). UTF-8로 저장한 글 파일을 넘긴다")
+    else:
+        text, note = decode(b, "utf-8", path)
+        if note:
+            try:
+                ko = b.decode("cp949")
+                eaten = len(re.findall(rb"[\x00-\x7f]", b)) - len(re.findall(r"[\x00-\x7f]", ko))
+                if eaten == 0 or len(re.findall("[가-힣]", ko)) >= 10 * eaten:
+                    text, note = ko, "UTF-8이 아니어서 CP949(EUC-KR)로 짐작해 읽었다"
+            except UnicodeError:
+                pass
+            if note.startswith("utf-8로"):
+                note = note.replace("utf-8로", "UTF-8로", 1)
+    if "\x00" in text and "NUL" not in (note or ""):
+        nul = f"NUL 글자 {text.count(chr(0))}개가 있다(글 파일이 아니거나 인코딩이 틀렸을 수 있다)"
+        note = f"{note}; {nul}" if note else nul
+    return text.replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n"), note
+
+
 def cmd_audit(a):
     led = load(a.ledger)
     E = evidence(led)
-    results, unread, inc = [], [], []
+    results, unread, inc, enc_notes = [], [], [], []
     for path in a.manuscript:
-        raw = Path(path).read_text(encoding="utf-8", errors="replace")
+        raw, note = read_manuscript(path, a.encoding)
+        if note:
+            enc_notes.append(f"{path}({note})")
         is_tex = path.lower().endswith(".tex")
         base = decomment(raw, is_tex)
         found = re.findall(r"\\(?:input|include|subfile|InputIfFileExists)\s*\{([^}]+)\}", base)
@@ -4119,11 +4770,34 @@ def cmd_audit(a):
         print("\n**에너지 단위가 있지만 일부 숫자를 읽지 못한 줄(직접 확인):** " + ", ".join(unread))
     if inc:
         print("\n**읽지 않은 포함 파일(함께 넘겨 다시 실행):** " + ", ".join(inc))
+    if enc_notes:
+        print("\n**인코딩을 짐작했거나 글자가 깨진 원고(깨진 글자 탓에 이름이나 값을 놓쳤을 수 있다. UTF-8로 저장하거나 --encoding 으로 "
+              "지정해 다시 실행):** " + ", ".join(enc_notes))
     print("\n검사하지 않은 것: 그림 속 숫자, 길이·각도·전하, 글로 쓴 주장. 표는 첫 줄을 머리로 보고 열마다 이름·단위를 붙인다.")
     if a.output:
-        Path(a.output).write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
-    if a.strict and (inc or unread or any(r["verdict"] in order[:4] for r in results)):
+        try:
+            Path(a.output).write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError as e:
+            sys.exit(f"결과를 쓰지 못했다: {a.output} ({e.strerror})")
+    if a.strict and (inc or unread or enc_notes or any(r["verdict"] in order[:4] for r in results)):
         sys.exit(1)
+
+
+def encoding(x):
+    try:
+        info = codecs.lookup(x)
+    except LookupError:
+        raise argparse.ArgumentTypeError(f"모르는 인코딩: {x}")
+    try:
+        if not getattr(info, "_is_text_encoding", True):
+            raise LookupError
+        b"ab\xff".decode(info.name, errors="replace")
+        probe = "The energy is -0.227 eV (Table 1).\n\\ref{t} \\SI{1}{\\eV} $x$ ~ % {y} +- \\u0041\n"   # ASCII 글(LaTeX 포함)은 그대로 읽혀야 한다
+        if not info.name.startswith(("utf-16", "utf-32")) and probe.encode().decode(info.name) != probe:
+            raise LookupError
+    except (LookupError, UnicodeError, ValueError, TypeError):
+        raise argparse.ArgumentTypeError(f"글 인코딩이 아니다: {x}")
+    return info.name
 
 
 def positive(x):
@@ -4164,6 +4838,7 @@ def main():
     q.add_argument("ledger")
     q.add_argument("manuscript", nargs="+")
     q.add_argument("-o", "--output", help="결과 JSON 경로")
+    q.add_argument("--encoding", type=encoding, help="원고 인코딩(예: cp949). 주지 않으면 BOM, UTF-8, CP949 차례로 짐작")
     q.add_argument("--strict", action="store_true", help="문제가 있으면 종료 코드 1")
     q.set_defaults(fn=cmd_audit)
     a = p.parse_args()
