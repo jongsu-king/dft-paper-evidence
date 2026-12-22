@@ -1,0 +1,5 @@
+# Synthetic example input for dft-paper-evidence (not a real calculation).
+&GLOBAL
+  PROJECT water_opt_short
+  RUN_TYPE GEO_OPT
+&END GLOBAL

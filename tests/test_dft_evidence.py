@@ -120,7 +120,7 @@ class T(unittest.TestCase):
 
     def test_two_runs_and_name_mismatch(self):
         a = cp2k("slab_X", "ENERGY", {"Pb": 1}, [-3.0])
-        self.scan(OIDTBR=a + a)
+        self.scan(proj_A=a + a)
         recs = json.loads(self.led.read_text())["records"]
         self.assertEqual(len(recs), 2)
         self.assertTrue(all(any("실행 2개" in n for n in r["notes"]) and any("slab_X" in n for n in r["notes"]) for r in recs))

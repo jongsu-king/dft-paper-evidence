@@ -1,0 +1,5 @@
+# Synthetic example input for dft-paper-evidence (not a real calculation).
+&GLOBAL
+  PROJECT frag_a
+  RUN_TYPE ENERGY
+&END GLOBAL

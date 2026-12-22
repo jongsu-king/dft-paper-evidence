@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "dft-paper-evidence"
+type: software
+abstract: >-
+  An agent skill and command-line tool that turns CP2K and Quantum ESPRESSO
+  outputs into an evidence ledger, derives energy differences while checking
+  their premises, and audits the energies written in a manuscript against the
+  ledger.
+authors:
+  - name: jongsu-king
+repository-code: "https://github.com/jongsu-king/dft-paper-evidence"
+url: "https://github.com/jongsu-king/dft-paper-evidence"
+license: MIT
+date-released: "2026-12-22"
+keywords:
+  - density functional theory
+  - CP2K
+  - Quantum ESPRESSO
+  - scientific writing
+  - reproducibility
+  - agent skills

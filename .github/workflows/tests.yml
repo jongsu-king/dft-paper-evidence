@@ -1,0 +1,51 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        include:
+          - os: macos-latest
+            python: "3.14"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+      - name: README example (examples/water-dimer)
+        working-directory: examples/water-dimer
+        shell: bash
+        run: |
+          set -euo pipefail
+          S=../../scripts/dft_evidence.py
+          T="$RUNNER_TEMP"
+          L="$T/dft_evidence.json"
+          python "$S" scan runs -o "$L" | tee "$T/scan.txt"
+          grep -qx '계산 6개: 사용 가능 5, 확인 필요 0, 사용 불가 1' "$T/scan.txt"
+          python "$S" derive "$L" E_int "r2 - r3 - r4" --kind interaction
+          python "$S" derive "$L" E_b "r1 - 2*r5" --kind binding
+          python "$S" derive "$L" E_def "r3 + r4 - 2*r5" --kind deformation
+          python "$S" derive "$L" E_b_draft "r1 - 2*r6" --kind binding
+          python "$S" settings "$L" --ids r1,r2,r3,r4,r5
+          python "$S" audit "$L" paper.md | tee "$T/audit.txt"
+          grep -qx '값 11개: 사용 불가 값 1, 이름 틀림 2, 불일치 1, 근거 없음 1, 확인 필요 1, 문헌값 1, 일치 4' "$T/audit.txt"
+          python "$S" audit "$L" paper_ko.md | tee "$T/audit_ko.txt"
+          grep -qx '값 5개: 이름 틀림 1, 근거 없음 1, 확인 필요 1, 일치 2' "$T/audit_ko.txt"
+          if python "$S" audit "$L" paper.md --strict > /dev/null; then
+            echo "audit --strict should exit 1 on paper.md"; exit 1
+          fi

@@ -1,0 +1,30 @@
+# Synthetic example for dft-paper-evidence: written in the CP2K 2026.2 output format, not produced by a real calculation.
+  **** **** ******  **  PROGRAM STARTED AT               2026-12-16 10:00:00.000
+ CP2K| version string:                                       CP2K version 2026.2
+ GLOBAL| Project name                                             dimer_opt
+ GLOBAL| Run type                                                 GEO_OPT
+ CP2K| Input file name                                            dimer_opt.inp
+ FUNCTIONAL| PBE:
+ QS| Density cutoff [a.u.]:                         200.0
+  1. Atomic kind: O                                     Number of atoms:       2
+     Orbital Basis Set                                        DZVP-MOLOPT-SR-GTH
+  2. Atomic kind: H                                     Number of atoms:       4
+     Orbital Basis Set                                        DZVP-MOLOPT-SR-GTH
+                             - Atoms:                    6
+ MODULE QUICKSTEP: ATOMIC COORDINATES IN ANGSTROM
+
+  Atom Kind Element       X           Y           Z          Z(eff)       Mass
+
+       1     1 O     8    3.000000    4.050000    4.425000      6.0000      15.9994
+       2     1 O     8    5.900000    4.000000    4.400000      6.0000      15.9994
+       3     2 H     1    3.978000    4.074000    4.447000      1.0000       1.0080
+       4     2 H     1    2.735000    4.981000    4.403000      1.0000       1.0080
+       5     2 H     1    6.200000    3.100000    4.400000      1.0000       1.0080
+       6     2 H     1    6.600000    4.600000    4.400000      1.0000       1.0080
+
+  *** SCF run converged in     8 steps ***
+ ENERGY| Total FORCE_EVAL ( QS ) energy [hartree]            -34.44801
+  *** SCF run converged in     8 steps ***
+ ENERGY| Total FORCE_EVAL ( QS ) energy [hartree]            -34.448287663682
+ ***                    GEOMETRY OPTIMIZATION COMPLETED                      ***
+  **** **** ******  **  PROGRAM ENDED AT                 2026-12-16 10:01:00.000
