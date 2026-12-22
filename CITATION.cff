@@ -8,10 +8,12 @@ abstract: >-
   their premises, and audits the energies written in a manuscript against the
   ledger.
 authors:
-  - name: jongsu-king
+  - family-names: Lim
+    given-names: Jongsu
 repository-code: "https://github.com/jongsu-king/dft-paper-evidence"
 url: "https://github.com/jongsu-king/dft-paper-evidence"
 license: MIT
+version: "0.1.0"
 date-released: "2026-12-22"
 keywords:
   - density functional theory

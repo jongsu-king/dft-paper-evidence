@@ -1,0 +1,32 @@
+{
+  "title": "dft-paper-evidence",
+  "description": "<p>An agent skill and command-line tool that turn density functional theory outputs (CP2K and Quantum ESPRESSO pw.x) into evidence for a paper. It reads energies, SCF and geometry convergence and settings into a JSON ledger; checks that atom counts, charge, functional, cutoff, basis, potential, U, solvent and field agree before forming interaction, adsorption, binding, deformation or relative energies; and audits energies in a manuscript (.tex, .md, .txt) for values from unconverged runs, sign, rounding and unit slips, misnamed energies and values with no source. Known limits are listed in the repository; in this version manuscripts must be saved as UTF-8. The audit has not been tested on real manuscripts. \"Usable\" means that a run finished properly, not that it is physically right. It uses only the Python standard library. Skill instructions are in Korean; documentation is in Korean and English.</p>",
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Lim, Jongsu"
+    }
+  ],
+  "keywords": [
+    "density functional theory",
+    "CP2K",
+    "Quantum ESPRESSO",
+    "computational chemistry",
+    "adsorption energy",
+    "convergence",
+    "reproducibility",
+    "scientific writing",
+    "agent skill",
+    "Python"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/jongsu-king/dft-paper-evidence",
+      "relation": "isSupplementTo",
+      "resource_type": "software",
+      "scheme": "url"
+    }
+  ]
+}
