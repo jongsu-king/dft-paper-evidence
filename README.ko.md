@@ -114,7 +114,7 @@ flowchart LR
 ### 3.1 요구 사항
 
 - Python 3.9 이상. **표준 라이브러리만 쓴다**(`pip install` 필요 없음).
-- 시험한 환경: macOS에서 Python 3.9.6, 3.11, 3.12, 3.14로 자동 시험 288개를 모두 통과했다. GitHub Actions가 바뀔 때마다 Linux(Ubuntu)의 Python 3.9~3.14와 macOS에서 다시 시험한다([결과](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Windows에서는 시험하지 않았다.
+- 시험한 환경: macOS에서 Python 3.9.6, 3.11, 3.12, 3.13, 3.14로 자동 시험 288개를 모두 통과했다. GitHub Actions가 바뀔 때마다 Linux(Ubuntu)의 Python 3.9~3.14와 macOS에서 다시 시험한다([결과](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Windows에서는 시험하지 않았다.
 - 선택: Word 원고(`.docx`)를 대조하려면 [pandoc](https://pandoc.org)으로 먼저 Markdown으로 바꾼다. 스크립트가 pandoc을 직접 부르지는 않는다.
 
 ### 3.2 Claude Code 스킬로 설치
@@ -1186,7 +1186,7 @@ python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || ec
 
 | 항목 | 내용 |
 |---|---|
-| 자동 시험 | `tests/`의 288개. 합성 CP2K·QE 출력과 원고로 scan, derive, settings, audit의 판정을 확인한다. macOS의 Python 3.9, 3.11, 3.12, 3.14에서 통과했고, GitHub Actions가 Linux와 macOS에서 다시 돌린다 |
+| 자동 시험 | `tests/`의 288개. 합성 CP2K·QE 출력과 원고로 scan, derive, settings, audit의 판정을 확인한다. macOS의 Python 3.9, 3.11, 3.12, 3.13, 3.14에서 통과했고, GitHub Actions가 Linux와 macOS에서 다시 돌린다 |
 | CP2K 실제 출력 | CP2K 2025.2, 2026.2의 실제 연구 계산 출력 72개(PRINT_LEVEL LOW, UKS, BSSE, 중단된 실행 포함)로 시험했다. 수렴 판정이 다른 방법으로 센 결과와 모두 같았다. 이 출력은 공개하지 않는다 |
 | QE 공식 출력 | Quantum ESPRESSO 공식 test-suite의 pw.x 기준 출력 108개(6.1~7.5)로 시험했다. U·전하·셀·고정 원자를 입력 파일과 대조했고, 실패하도록 고친 출력 8개를 모두 "사용 불가"로 판정했다. 이 출력은 GPL이라 저장소에 넣지 않았다 |
 | 원고 대조 | 판정 규칙을 고칠 때마다 손으로 쓴 문장 묶음과 자동으로 만든 영어·한국어 문장 수만 개로 고치기 전후 판정을 비교해, 판정이 덜 안전한 쪽(예: 확인 필요 → 일치)으로 바뀐 경우가 없는지 확인했다. 독립 검토를 여러 차례 돌려 찾은 문제를 고쳤다 |
@@ -1199,7 +1199,7 @@ python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || ec
 
 ## 13. 한계
 
-아직 고치지 못한 문제의 자세한 내용은 [`references/known-issues.md`](references/known-issues.md)(2026-12-22 기준)에 있다. 아래에는 거기 없는 한계도 함께 적었다. 자주 부딪힐 만한 것:
+아직 고치지 못한 문제의 자세한 내용은 [`references/known-issues.md`](references/known-issues.md)(2026-12-23 기준)에 있다. 아래에는 거기 없는 한계도 함께 적었다. 자주 부딪힐 만한 것:
 
 **프로그램과 계산 종류**
 
@@ -1369,10 +1369,10 @@ python3 -m unittest discover -s tests -p "test_round5*"   # 일부 파일만
   author    = {Lim, Jongsu},
   title     = {dft-paper-evidence},
   year      = {2026},
-  version   = {0.1.0},
+  version   = {0.2.0},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.25514231},
-  url       = {https://doi.org/10.5281/zenodo.25514231},
+  doi       = {10.5281/zenodo.25514230},
+  url       = {https://doi.org/10.5281/zenodo.25514230},
   license   = {MIT}
 }
 ```

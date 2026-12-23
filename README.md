@@ -117,7 +117,7 @@ This tool makes **every number pass through the ledger** on its way from output 
 ### 3.1 Requirements
 
 - Python 3.9 or newer. **Standard library only** (no `pip install`).
-- Tested: all 288 automated tests pass with Python 3.9.6, 3.11, 3.12 and 3.14 on macOS. GitHub Actions reruns them on every change on Linux (Ubuntu) with Python 3.9–3.14 and on macOS ([results](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Not tested on Windows.
+- Tested: all 288 automated tests pass with Python 3.9.6, 3.11, 3.12, 3.13 and 3.14 on macOS. GitHub Actions reruns them on every change on Linux (Ubuntu) with Python 3.9–3.14 and on macOS ([results](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Not tested on Windows.
 - Optional: to audit a Word manuscript (`.docx`), convert it to Markdown first with [pandoc](https://pandoc.org). The script never calls pandoc itself.
 
 ### 3.2 As a Claude Code skill
@@ -1190,7 +1190,7 @@ A "match" from this tool is taken as permission to trust the manuscript, so call
 
 | Item | Details |
 |---|---|
-| Automated tests | 288 tests in `tests/`, building synthetic CP2K and QE outputs and manuscripts to check scan, derive, settings and audit. They pass on macOS with Python 3.9, 3.11, 3.12 and 3.14, and GitHub Actions reruns them on Linux and macOS |
+| Automated tests | 288 tests in `tests/`, building synthetic CP2K and QE outputs and manuscripts to check scan, derive, settings and audit. They pass on macOS with Python 3.9, 3.11, 3.12, 3.13 and 3.14, and GitHub Actions reruns them on Linux and macOS |
 | Real CP2K outputs | 72 outputs of real research calculations with CP2K 2025.2 and 2026.2 (including PRINT_LEVEL LOW, UKS, BSSE and interrupted runs). The convergence verdicts agreed with an independent count in every case. These outputs are not published |
 | Official QE outputs | The 108 pw.x benchmark outputs (versions 6.1–7.5) of the official Quantum ESPRESSO test-suite. U, charge, cell and fixed atoms were cross-checked against the inputs; all 8 outputs edited to fail were judged unusable. These outputs are GPL and are not included |
 | Manuscript audit | Every change to the audit rules was compared before and after on hand-written sentence sets and tens of thousands of generated English and Korean sentences, checking that no verdict moved towards the less safe side (e.g. check → match). Several rounds of independent review found problems that were then fixed |
@@ -1203,7 +1203,7 @@ A "match" from this tool is taken as permission to trust the manuscript, so call
 
 ## 13. Limitations
 
-Detailed notes on open problems are in [`references/known-issues.md`](references/known-issues.md) (Korean, as of 2026-12-22). The list below, which also includes limits not described there, covers the ones you are most likely to meet:
+Detailed notes on open problems are in [`references/known-issues.md`](references/known-issues.md) (Korean, as of 2026-12-23). The list below, which also includes limits not described there, covers the ones you are most likely to meet:
 
 **Programs and run types**
 
@@ -1371,10 +1371,10 @@ To mention the tool in a paper or report, use **Cite this repository** on the Gi
   author    = {Lim, Jongsu},
   title     = {dft-paper-evidence},
   year      = {2026},
-  version   = {0.1.0},
+  version   = {0.2.0},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.25514231},
-  url       = {https://doi.org/10.5281/zenodo.25514231},
+  doi       = {10.5281/zenodo.25514230},
+  url       = {https://doi.org/10.5281/zenodo.25514230},
   license   = {MIT}
 }
 ```
