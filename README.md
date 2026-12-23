@@ -1373,14 +1373,15 @@ To mention the tool in a paper or report, use **Cite this repository** on the Gi
   year      = {2026},
   version   = {0.2.0},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.25514230},
-  url       = {https://doi.org/10.5281/zenodo.25514230},
+  doi       = {10.5281/zenodo.25548521},
+  url       = {https://doi.org/10.5281/zenodo.25548521},
   license   = {MIT}
 }
 ```
 
 - All versions (always resolves to the latest): [10.5281/zenodo.25514230](https://doi.org/10.5281/zenodo.25514230)
 - Version 0.1.0: [10.5281/zenodo.25514231](https://doi.org/10.5281/zenodo.25514231)
+- Version 0.2.0: [10.5281/zenodo.25548521](https://doi.org/10.5281/zenodo.25548521)
 
 ---
 

@@ -1371,11 +1371,12 @@ python3 -m unittest discover -s tests -p "test_round5*"   # 일부 파일만
   year      = {2026},
   version   = {0.2.0},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.25514230},
-  url       = {https://doi.org/10.5281/zenodo.25514230},
+  doi       = {10.5281/zenodo.25548521},
+  url       = {https://doi.org/10.5281/zenodo.25548521},
   license   = {MIT}
 }
 ```
 
 - 모든 버전(항상 최신 버전으로 연결): [10.5281/zenodo.25514230](https://doi.org/10.5281/zenodo.25514230)
 - 버전 0.1.0: [10.5281/zenodo.25514231](https://doi.org/10.5281/zenodo.25514231)
+- 버전 0.2.0: [10.5281/zenodo.25548521](https://doi.org/10.5281/zenodo.25548521)

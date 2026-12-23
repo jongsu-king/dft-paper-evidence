@@ -15,7 +15,7 @@ url: "https://github.com/jongsu-king/dft-paper-evidence"
 license: MIT
 version: "0.2.0"
 date-released: "2026-12-23"
-doi: 10.5281/zenodo.25514230
+doi: 10.5281/zenodo.25548521
 identifiers:
   - type: doi
     value: 10.5281/zenodo.25514230
@@ -23,6 +23,9 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.25514231
     description: "Version 0.1.0"
+  - type: doi
+    value: 10.5281/zenodo.25548521
+    description: "Version 0.2.0"
 keywords:
   - density functional theory
   - CP2K
