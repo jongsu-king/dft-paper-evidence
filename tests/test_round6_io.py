@@ -332,6 +332,15 @@ class Encoding(Base):
         _, err = self.audit(b"a\x00b\x00c\x00", name="raw.txt", code=1)
         self.assertIn("BOM 없는 UTF-16", err)
 
+    def test_hwpx_gets_advice_for_hwp_not_pandoc(self):
+        head = b"PK\x03\x04\x14\x00\x00\x00\x00\x00" + bytes(16) + b"\x08\x00\x00\x00mimetypeapplication/hwp+zip"
+        _, err = self.audit(head + b"PK\x03\x04rest", name="paper.hwpx", code=1)
+        self.assertIn("paper.hwpx: HWPX 문서는 읽지 않는다", err)
+        self.assertIn("한글에서 텍스트(UTF-8)로 저장한다", err)
+        self.assertNotIn("pandoc", err)
+        _, err = self.audit(b"PK\x03\x04\x14\x00" + bytes(20) + b"\x0b\x00\x00\x00word/a.xmlrest", name="paper.docx", code=1)
+        self.assertIn("pandoc paper.docx", err)
+
     def test_text_that_starts_like_a_document_is_read(self):
         for head in ("%PDF-1.5 figures wanted", "%PDFLaTeX build", "HWP Document File notes"):
             out, _ = self.audit(f"{head}\nThe interaction energy is -0.227 eV.\n".encode(), name="p.tex")
@@ -1597,6 +1606,17 @@ class EleventhReview(Base):
         p = self.d / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("\n".join(lines) + "\n")
+
+    def test_pw_output_with_ten_thousand_atoms_reads_every_atom(self):
+        """pw.x 는 원자 번호를 네 칸에 찍어 1만 번째부터 ****가 된다. 그래도 모든 원자를 읽고 시작 구조를 정한다."""
+        self.qe("w/big.out", 10000, -1000.0)
+        p = self.d / "w" / "big.out"
+        p.write_text(re.sub(r"^ +10000( +Si  tau\()   10000\)", r"      ****\g<1>****)", p.read_text(), flags=re.M))
+        self.assertIn("tau(****)", p.read_text())
+        self.scan(self.d / "w")
+        r = self.records()["big.out"]
+        self.assertEqual((r["status"], r["natoms"], r["elements"]), ("usable", 10000, {"Si": 10000}))
+        self.assertIsNotNone(r["start_key"])
 
     def test_cell_optimisation_that_finished_in_place_keeps_its_id_after_its_backup_was_read(self):
         w = self.d / "w"

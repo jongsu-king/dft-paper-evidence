@@ -117,7 +117,7 @@ This tool makes **every number pass through the ledger** on its way from output 
 ### 3.1 Requirements
 
 - Python 3.9 or newer. **Standard library only** (no `pip install`).
-- Tested: all 286 automated tests pass with Python 3.9.6, 3.11, 3.12 and 3.14 on macOS. GitHub Actions reruns them on every change on Linux (Ubuntu) with Python 3.9–3.14 and on macOS ([results](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Not tested on Windows.
+- Tested: all 288 automated tests pass with Python 3.9.6, 3.11, 3.12 and 3.14 on macOS. GitHub Actions reruns them on every change on Linux (Ubuntu) with Python 3.9–3.14 and on macOS ([results](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Not tested on Windows.
 - Optional: to audit a Word manuscript (`.docx`), convert it to Markdown first with [pandoc](https://pandoc.org). The script never calls pandoc itself.
 
 ### 3.2 As a Claude Code skill
@@ -158,10 +158,10 @@ python3 dft-paper-evidence/scripts/dft_evidence.py -h
 ```bash
 cd ~/.claude/skills/dft-paper-evidence
 python3 scripts/dft_evidence.py -h          # prints the command list
-python3 -m unittest discover -s tests       # 286 tests, about a minute
+python3 -m unittest discover -s tests       # 288 tests, about a minute
 ```
 
-The last lines should read `Ran 286 tests` and `OK` (on a case-sensitive file system two tests are skipped: `OK (skipped=2)`).
+The last lines should read `Ran 288 tests` and `OK` (on a case-sensitive file system two tests are skipped: `OK (skipped=2)`).
 
 ### 3.6 Update and remove
 
@@ -989,7 +989,7 @@ In the last two cases, run `derive` again with the new ID.
 - If you know the encoding, give it (`--encoding cp949`). Nothing is guessed then and there is no notice, unless some bytes still fail to decode. With several manuscripts it applies to all of them (those with a BOM follow the BOM). Names that are not text encodings (`hex`, `base64` …), and names that do not read ASCII text unchanged (including LaTeX characters such as `\`, `~` and `+-`: `unicode_escape`, `utf-7`, `shift_jis_2004` …), are refused with `글 인코딩이 아니다: …` ("not a text encoding"). If the positions of the NUL bytes point to a UTF-16 or UTF-32 other than the given encoding (plain `utf-16` is compared with the byte order Python picks), the encoding notice says so (`NUL 바이트 자리로 보아 utf-16-be일 수 있다`, "the NUL byte positions suggest utf-16-be"); if the text read still contains NUL characters, it says `NUL 글자 N개가 있다(…)` ("N NUL characters").
 - UTF-16 and UTF-32 without a BOM are recognised from the positions of their NUL bytes and stop with, for example, `paper.md: BOM 없는 UTF-16-LE로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding utf-16-le 로 지정한다` ("looks like UTF-16-LE without a BOM; save as UTF-8 or give --encoding utf-16-le"). Any other file with NUL bytes in its first 4096 bytes stops with `글 파일이 아니다(NUL 바이트가 있다)` ("not a text file (it has NUL bytes)"); NUL bytes only further on are read but reported in the encoding notice.
 - LF, CRLF and CR line endings are all fine (they are turned into LF before reading).
-- Word (`.docx`), ODT, PDF, old Word (`.doc`), HWP and RTF files are recognised by their first bytes and stop the command at once (exit 1), e.g. `paper.docx: Word(.docx)·ODT 같은 압축 문서는 읽지 않는다. …` ("compressed documents such as Word (.docx) and ODT are not read"). A text file whose first line is a LaTeX comment such as `%PDF-1.5 …` is not taken for a PDF: the PDF and HWP signatures count only when the file does not read as text: it must decode (in the `--encoding` given, or else as UTF-8 or CP949) to text without control characters and without PDF structure (`endobj`, or `startxref` or `%%EOF` at the end). Convert documents first; line numbers then refer to the converted file:
+- Word (`.docx`), ODT, PDF, old Word (`.doc`), HWP (`.hwp`, `.hwpx`) and RTF files are recognised by their first bytes and stop the command at once (exit 1), e.g. `paper.docx: Word(.docx)·ODT 같은 압축 문서는 읽지 않는다. …` ("compressed documents such as Word (.docx) and ODT are not read"). A text file whose first line is a LaTeX comment such as `%PDF-1.5 …` is not taken for a PDF: the PDF and HWP signatures count only when the file does not read as text: it must decode (in the `--encoding` given, or else as UTF-8 or CP949) to text without control characters and without PDF structure (`endobj`, or `startxref` or `%%EOF` at the end). Convert documents first; line numbers then refer to the converted file:
 
 ```bash
 pandoc paper.docx -t markdown -o /tmp/paper.md
@@ -1190,7 +1190,7 @@ A "match" from this tool is taken as permission to trust the manuscript, so call
 
 | Item | Details |
 |---|---|
-| Automated tests | 286 tests in `tests/`, building synthetic CP2K and QE outputs and manuscripts to check scan, derive, settings and audit. They pass on macOS with Python 3.9, 3.11, 3.12 and 3.14, and GitHub Actions reruns them on Linux and macOS |
+| Automated tests | 288 tests in `tests/`, building synthetic CP2K and QE outputs and manuscripts to check scan, derive, settings and audit. They pass on macOS with Python 3.9, 3.11, 3.12 and 3.14, and GitHub Actions reruns them on Linux and macOS |
 | Real CP2K outputs | 72 outputs of real research calculations with CP2K 2025.2 and 2026.2 (including PRINT_LEVEL LOW, UKS, BSSE and interrupted runs). The convergence verdicts agreed with an independent count in every case. These outputs are not published |
 | Official QE outputs | The 108 pw.x benchmark outputs (versions 6.1–7.5) of the official Quantum ESPRESSO test-suite. U, charge, cell and fixed atoms were cross-checked against the inputs; all 8 outputs edited to fail were judged unusable. These outputs are GPL and are not included |
 | Manuscript audit | Every change to the audit rules was compared before and after on hand-written sentence sets and tens of thousands of generated English and Korean sentences, checking that no verdict moved towards the less safe side (e.g. check → match). Several rounds of independent review found problems that were then fixed |
@@ -1263,7 +1263,7 @@ Detailed notes on open problems are in [`references/known-issues.md`](references
 | `장부에 없는 ID: rN` | check IDs with `show`; a dropped run needs `drop --restore` |
 | `장부가 없다: …` ("no ledger"), `원고를 읽지 못했다: …` ("could not read the manuscript") | the ledger or manuscript path is wrong; build the ledger with `scan` first |
 | `장부가 아니다: …` ("not a ledger"), `장부를 읽지 못했다: …` ("could not read the ledger"), `장부를 쓰지 못했다: …` ("could not write the ledger"), `결과를 쓰지 못했다: …` ("could not write the results") | a manuscript, folder or other JSON was given in place of the ledger (argument order: `audit ledger manuscript`), or the folder of `-o` does not exist or is not writable |
-| `…압축 문서는 읽지 않는다`, `PDF는 읽지 않는다`, `…HWP 문서는 읽지 않는다` ("… is not read") | a Word, PDF or HWP file was passed directly; convert it to text (`pandoc paper.docx -t markdown -o paper.md`; save HWP as UTF-8 text from Hangul) |
+| `…압축 문서는 읽지 않는다`, `PDF는 읽지 않는다`, `…HWP 문서는 읽지 않는다`, `HWPX 문서는 읽지 않는다` ("… is not read") | a Word, PDF or HWP file was passed directly; convert it to text (`pandoc paper.docx -t markdown -o paper.md`; save HWP as UTF-8 text from Hangul) |
 | `글 인코딩이 아니다: …` ("not a text encoding") | `--encoding` was given a name that is not a text encoding or does not read ASCII text unchanged; use names such as `utf-8`, `cp949`, `utf-16-le`, `cp1252` |
 | `BOM 없는 UTF-16-LE로 보인다. …` ("looks like UTF-16-LE without a BOM"), `글 파일이 아니다(NUL 바이트가 있다)` ("not a text file (it has NUL bytes)") | the file has NUL bytes. Give the encoding it names (`--encoding utf-16-le`) or convert it (`iconv -f UTF-16LE -t UTF-8 paper.md > paper_utf8.md`); if it is not a text file, pass the source text file |
 | `**인코딩을 짐작했거나 글자가 깨진 원고(…):**` ("manuscripts whose encoding was guessed or that have broken characters") | the manuscript is not UTF-8, or `--encoding` was wrong (`NUL 바이트 자리로 보아 …일 수 있다`, `NUL 글자 N개가 있다`); give the encoding (`--encoding cp949`) or convert it (`iconv -f CP949 -t UTF-8 paper.md > paper_utf8.md`) and audit again |
@@ -1507,7 +1507,7 @@ The program prints Korean. These are the terms you will see.
 | 출력을 옮긴 것으로 보고 ID를 그대로 둔다 | treated as a moved output; the ID is kept |
 | 장부가 없다 (먼저 scan 으로 만든다) | no ledger (build it with scan first) |
 | 원고를 읽지 못했다 | could not read the manuscript |
-| … 같은 압축 문서 / PDF / 옛 Word(.doc)·HWP 문서 / HWP 문서 / RTF 문서는 읽지 않는다. 글 파일로 바꿔 다시 넘긴다 | compressed documents such as … / PDF / old Word (.doc) or HWP / HWP / RTF files are not read; convert to a text file and pass it again |
+| … 같은 압축 문서 / PDF / 옛 Word(.doc)·HWP 문서 / HWP 문서 / HWPX 문서 / RTF 문서는 읽지 않는다. 글 파일로 바꿔 다시 넘긴다 | compressed documents such as … / PDF / old Word (.doc) or HWP / HWP / HWPX / RTF files are not read; convert to a text file and pass it again |
 | BOM 없는 …로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding … 로 지정한다 | looks like … without a BOM; save as UTF-8 or give --encoding … |
 | 글 파일이 아니다(NUL 바이트가 있다) | not a text file (it has NUL bytes) |
 | NUL 바이트 자리로 보아 …일 수 있다 | the NUL byte positions suggest … |

@@ -114,7 +114,7 @@ flowchart LR
 ### 3.1 요구 사항
 
 - Python 3.9 이상. **표준 라이브러리만 쓴다**(`pip install` 필요 없음).
-- 시험한 환경: macOS에서 Python 3.9.6, 3.11, 3.12, 3.14로 자동 시험 286개를 모두 통과했다. GitHub Actions가 바뀔 때마다 Linux(Ubuntu)의 Python 3.9~3.14와 macOS에서 다시 시험한다([결과](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Windows에서는 시험하지 않았다.
+- 시험한 환경: macOS에서 Python 3.9.6, 3.11, 3.12, 3.14로 자동 시험 288개를 모두 통과했다. GitHub Actions가 바뀔 때마다 Linux(Ubuntu)의 Python 3.9~3.14와 macOS에서 다시 시험한다([결과](https://github.com/jongsu-king/dft-paper-evidence/actions/workflows/tests.yml)). Windows에서는 시험하지 않았다.
 - 선택: Word 원고(`.docx`)를 대조하려면 [pandoc](https://pandoc.org)으로 먼저 Markdown으로 바꾼다. 스크립트가 pandoc을 직접 부르지는 않는다.
 
 ### 3.2 Claude Code 스킬로 설치
@@ -155,10 +155,10 @@ python3 dft-paper-evidence/scripts/dft_evidence.py -h
 ```bash
 cd ~/.claude/skills/dft-paper-evidence
 python3 scripts/dft_evidence.py -h          # 명령 목록이 나오면 된다
-python3 -m unittest discover -s tests       # 자동 시험 286개, 1분 안팎
+python3 -m unittest discover -s tests       # 자동 시험 288개, 1분 안팎
 ```
 
-마지막 줄에 `Ran 286 tests`와 `OK`가 나오면 정상이다(대소문자를 가리는 파일 시스템에서는 시험 둘을 건너뛰어 `OK (skipped=2)`).
+마지막 줄에 `Ran 288 tests`와 `OK`가 나오면 정상이다(대소문자를 가리는 파일 시스템에서는 시험 둘을 건너뛰어 `OK (skipped=2)`).
 
 ### 3.6 업데이트와 삭제
 
@@ -985,7 +985,7 @@ E_wrong = r2 - r3 - r4 = -0.227139 eV = -227.14 meV = -21.916 kJ/mol
 - 인코딩을 알면 `--encoding cp949`처럼 지정한다. 그러면 짐작하지 않고 이 알림도 없다(그 인코딩으로도 읽지 못한 글자가 있으면 알린다). 여러 원고를 함께 넘기면 모두에 적용된다(BOM이 있는 원고는 BOM을 따른다). 글 인코딩이 아닌 이름(`hex`, `base64` 등)과 ASCII 글(`\`, `~`, `+-` 등 LaTeX 글자 포함)을 그대로 읽지 않는 이름(`unicode_escape`, `utf-7`, `shift_jis_2004` 등)은 `글 인코딩이 아니다: …`로 받지 않는다. NUL 바이트 자리가 지정한 인코딩과 다른 UTF-16·UTF-32를 가리키면(바이트 순서를 붙이지 않은 `utf-16`은 파이썬이 고른 순서와 견준다) `NUL 바이트 자리로 보아 utf-16-be일 수 있다`처럼, 읽은 글에 NUL이 남았으면 `NUL 글자 N개가 있다(…)`처럼 인코딩 알림에 적는다.
 - BOM 없는 UTF-16·UTF-32는 NUL 바이트 자리로 알아보고 `paper.md: BOM 없는 UTF-16-LE로 보인다. UTF-8로 저장해 다시 넘기거나 --encoding utf-16-le 로 지정한다`처럼 멈춘다. 그 밖에 앞 4096바이트에 NUL 바이트가 든 파일은 `글 파일이 아니다(NUL 바이트가 있다)`로 멈추고, 그 뒤에만 NUL이 있으면 읽되 인코딩 알림에 적는다.
 - 줄 끝은 LF, CRLF, CR 모두 된다(LF로 맞춘 뒤 읽는다).
-- Word(`.docx`), ODT, PDF, 옛 Word(`.doc`), HWP, RTF 파일은 파일 첫 바이트로 알아보고 `paper.docx: Word(.docx)·ODT 같은 압축 문서는 읽지 않는다. …`처럼 바로 멈춘다(종료 코드 1). 첫 줄이 `%PDF-1.5 …` 같은 LaTeX 주석인 글 파일은 PDF로 보지 않는다(PDF·HWP 서명으로 시작해도, 파일이 글로 읽히면 문서로 보지 않는다. 글로 읽힌다는 것은 `--encoding`을 주면 그 인코딩, 아니면 UTF-8이나 CP949로 풀리고, 제어 문자나 PDF 구조(`endobj`, 끝의 `startxref`·`%%EOF`)가 없다는 뜻이다). 먼저 글 파일로 바꾼다. 행 번호는 바꾼 파일 기준이다.
+- Word(`.docx`), ODT, PDF, 옛 Word(`.doc`), HWP(`.hwp`, `.hwpx`), RTF 파일은 파일 첫 바이트로 알아보고 `paper.docx: Word(.docx)·ODT 같은 압축 문서는 읽지 않는다. …`처럼 바로 멈춘다(종료 코드 1). 첫 줄이 `%PDF-1.5 …` 같은 LaTeX 주석인 글 파일은 PDF로 보지 않는다(PDF·HWP 서명으로 시작해도, 파일이 글로 읽히면 문서로 보지 않는다. 글로 읽힌다는 것은 `--encoding`을 주면 그 인코딩, 아니면 UTF-8이나 CP949로 풀리고, 제어 문자나 PDF 구조(`endobj`, 끝의 `startxref`·`%%EOF`)가 없다는 뜻이다). 먼저 글 파일로 바꾼다. 행 번호는 바꾼 파일 기준이다.
 
 ```bash
 pandoc paper.docx -t markdown -o /tmp/paper.md
@@ -1186,7 +1186,7 @@ python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || ec
 
 | 항목 | 내용 |
 |---|---|
-| 자동 시험 | `tests/`의 286개. 합성 CP2K·QE 출력과 원고로 scan, derive, settings, audit의 판정을 확인한다. macOS의 Python 3.9, 3.11, 3.12, 3.14에서 통과했고, GitHub Actions가 Linux와 macOS에서 다시 돌린다 |
+| 자동 시험 | `tests/`의 288개. 합성 CP2K·QE 출력과 원고로 scan, derive, settings, audit의 판정을 확인한다. macOS의 Python 3.9, 3.11, 3.12, 3.14에서 통과했고, GitHub Actions가 Linux와 macOS에서 다시 돌린다 |
 | CP2K 실제 출력 | CP2K 2025.2, 2026.2의 실제 연구 계산 출력 72개(PRINT_LEVEL LOW, UKS, BSSE, 중단된 실행 포함)로 시험했다. 수렴 판정이 다른 방법으로 센 결과와 모두 같았다. 이 출력은 공개하지 않는다 |
 | QE 공식 출력 | Quantum ESPRESSO 공식 test-suite의 pw.x 기준 출력 108개(6.1~7.5)로 시험했다. U·전하·셀·고정 원자를 입력 파일과 대조했고, 실패하도록 고친 출력 8개를 모두 "사용 불가"로 판정했다. 이 출력은 GPL이라 저장소에 넣지 않았다 |
 | 원고 대조 | 판정 규칙을 고칠 때마다 손으로 쓴 문장 묶음과 자동으로 만든 영어·한국어 문장 수만 개로 고치기 전후 판정을 비교해, 판정이 덜 안전한 쪽(예: 확인 필요 → 일치)으로 바뀐 경우가 없는지 확인했다. 독립 검토를 여러 차례 돌려 찾은 문제를 고쳤다 |
@@ -1261,7 +1261,7 @@ python3 scripts/dft_evidence.py audit dft_evidence.json paper.tex --strict || ec
 | `장부에 없는 ID: rN` | `show`로 ID를 확인한다. `drop`으로 뺀 계산이면 `drop --restore` |
 | `장부가 없다: …`, `원고를 읽지 못했다: …` | 장부나 원고 경로가 틀렸다. 장부는 먼저 `scan`으로 만든다 |
 | `장부가 아니다: …`, `장부를 읽지 못했다: …`, `장부를 쓰지 못했다: …`, `결과를 쓰지 못했다: …` | 장부 자리에 원고·폴더·다른 JSON을 주었거나(인자 순서: `audit 장부 원고`), `-o`의 폴더가 없거나 쓸 수 없다 |
-| `…압축 문서는 읽지 않는다`, `PDF는 읽지 않는다`, `…HWP 문서는 읽지 않는다` | Word·PDF·HWP 파일을 그대로 넘겼다. `pandoc paper.docx -t markdown -o paper.md`처럼 글 파일로 바꾸고, HWP는 한글에서 텍스트(UTF-8)로 저장한다 |
+| `…압축 문서는 읽지 않는다`, `PDF는 읽지 않는다`, `…HWP 문서는 읽지 않는다`, `HWPX 문서는 읽지 않는다` | Word·PDF·HWP 파일을 그대로 넘겼다. `pandoc paper.docx -t markdown -o paper.md`처럼 글 파일로 바꾸고, HWP는 한글에서 텍스트(UTF-8)로 저장한다 |
 | `글 인코딩이 아니다: …` | `--encoding`에 글 인코딩이 아니거나 ASCII 글을 그대로 읽지 않는 이름을 주었다. `utf-8`, `cp949`, `utf-16-le`, `cp1252` 같은 이름을 준다 |
 | `BOM 없는 UTF-16-LE로 보인다. …`, `글 파일이 아니다(NUL 바이트가 있다)` | NUL 바이트가 든 파일이다. 알려 준 대로 `--encoding utf-16-le`처럼 지정하거나 `iconv -f UTF-16LE -t UTF-8 paper.md > paper_utf8.md`로 바꾼다. 글 파일이 아니면 원본 글 파일을 넘긴다 |
 | `**인코딩을 짐작했거나 글자가 깨진 원고(…):**` | 원고가 UTF-8이 아니거나 `--encoding`이 틀렸다(`NUL 바이트 자리로 보아 …일 수 있다`, `NUL 글자 N개가 있다`). 인코딩을 알면 `--encoding cp949`처럼 지정하고, 모르면 `iconv -f CP949 -t UTF-8 paper.md > paper_utf8.md`처럼 UTF-8로 바꿔 다시 대조한다 |

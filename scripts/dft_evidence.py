@@ -282,7 +282,7 @@ def cp2k_read(r, line, n):
 BOHR_A = 0.529177210903
 XC_NAME = {"1 4 3 4 0 0": "PBE", "1 1 0 0 0 0": "LDA(PZ)", "7 12 9 7 0 0": "B3LYP", "9 14 28 13 0 0": "X3LYP"}
 SPECIES = re.compile(r"\s+(\S+)\s+(\d+\.\d+)\s+(\d+\.\d+)\s+([A-Z][a-z]?)\s*\(\s*\d")
-TAU = re.compile(r"\s+\d+\s+(\S+)\s+tau\(\s*\d+\)\s*=\s*\(\s*(" + NUM + r")\s+(" + NUM + r")\s+(" + NUM + r")")
+TAU = re.compile(r"\s+[\d*]+\s+(\S+)\s+tau\(\s*[\d*]+\)\s*=\s*\(\s*(" + NUM + r")\s+(" + NUM + r")\s+(" + NUM + r")")   # 원자 1만 개부터 번호 칸이 ****로 찍힌다
 HUB = re.compile(r"\s+(U|J0|J|B|E2|E3)\((\S+?)-(\d[spdf](?:-\d[spdf])*)\)\s*=\s*(" + NUM + ")")
 RY_KBAR = HA_EV / 2 * 1.602176634e-19 / (BOHR_A * 1e-10) ** 3 / 1e8   # Ry/bohr^3 → kbar (147105.08)
 QE_OPT = (("bfgs converged in", "done"), ("Damped Dynamics: convergence achieved", "done"),
@@ -4667,6 +4667,7 @@ def audit_text(text, is_tex, off, path, E, results, unread):
 
 PANDOC = "pandoc {} -t markdown -o paper.md 로 바꾼다"
 DOCS = [  # (첫 바이트, 글로 읽히는 파일이면 봐줄지, 무엇, 어떻게)
+    (rb"(?s)PK\x03\x04.{26}mimetype.{0,64}?application/hwp\+zip", False, "HWPX 문서", "한글에서 텍스트(UTF-8)로 저장한다"),
     (rb"PK\x03\x04", False, "Word(.docx)·ODT 같은 압축 문서", PANDOC),
     (rb"%PDF-\d\.\d", True, "PDF", "PDF 대신 원본(.tex, .docx 등)을 넘긴다"),
     (rb"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", False, "옛 Word(.doc)·HWP 문서",
